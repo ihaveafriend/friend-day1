@@ -110,10 +110,10 @@ struct KeyboardRootView: View {
                         .foregroundStyle(KeyboardPalette.obsidian)
                 }
                 VStack(spacing: 4) {
-                    Text("按住说话")
+                    Text("点按开始语音输入")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(KeyboardPalette.warmWhite)
-                    Text("点击说话")
+                    Text("跳到 Friend Day1 说话，说完返回自动输入")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(KeyboardPalette.gold.opacity(0.9))
                 }
@@ -137,7 +137,7 @@ struct KeyboardRootView: View {
                 openHostApp("voice")
             }
         )
-        .accessibilityLabel("按住说话或点击说话")
+        .accessibilityLabel("点按开始语音输入")
     }
 
     private var utilityBar: some View {

@@ -42,6 +42,10 @@ struct ContentView: View {
             .sheet(isPresented: $model.showMemories) {
                 MemoryVaultView()
             }
+            .fullScreenCover(isPresented: $model.showVoiceCapture) {
+                VoiceCaptureView()
+                    .environmentObject(model)
+            }
             .task {
                 await model.bootstrap()
             }
@@ -114,7 +118,7 @@ struct ContentView: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: model.isRecordingMemory ? "waveform" : "mic")
-                Text(model.isRecordingMemory ? "正在记录，点按结束" : "语音速记")
+                Text("语音速记")
                     .font(.system(size: 15, weight: .semibold))
             }
             .frame(maxWidth: .infinity)

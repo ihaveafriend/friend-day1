@@ -6,6 +6,8 @@ final class KeyboardViewController: UIInputViewController {
     private var host: UIHostingController<KeyboardRootView>?
     private var pollTimer: Timer?
     private var heightConstraint: NSLayoutConstraint?
+    private var foregroundObservers: [NSObjectProtocol] = []
+    private var isInsertingPendingTranscript = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -23,6 +25,14 @@ final class KeyboardViewController: UIInputViewController {
             host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         host.didMove(toParent: self)
+
+        // 从主 App 语音输入返回时，键盘可能不会重新走 viewWillAppear，这里额外监听回到前台。
+        let center = NotificationCenter.default
+        for name in [UIApplication.willEnterForegroundNotification, UIScene.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification] {
+            foregroundObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.schedulePendingTranscriptChecks()
+            })
+        }
         self.host = host
 
         let height = view.heightAnchor.constraint(equalToConstant: 268)
@@ -35,6 +45,41 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillAppear(animated)
         startPollingTranscript()
         reloadKeyboard()
+        schedulePendingTranscriptChecks()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        schedulePendingTranscriptChecks()
+    }
+
+    override func textDidChange(_ textInput: UITextInput?) {
+        super.textDidChange(textInput)
+        insertPendingTranscriptIfNeeded()
+    }
+
+    deinit {
+        for observer in foregroundObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    /// 键盘重新出现后，宿主输入框有时要过一小会儿才可用，分几次补查。
+    private func schedulePendingTranscriptChecks() {
+        for delay in [0.0, 0.25, 0.6, 1.2] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.insertPendingTranscriptIfNeeded()
+            }
+        }
+    }
+
+    private func insertPendingTranscriptIfNeeded() {
+        guard !isInsertingPendingTranscript else { return }
+        guard let text = AppGroupStore.shared.peekPendingTranscript() else { return }
+        isInsertingPendingTranscript = true
+        textDocumentProxy.insertText(text)
+        AppGroupStore.shared.clearPendingTranscript()
+        isInsertingPendingTranscript = false
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -80,9 +125,7 @@ final class KeyboardViewController: UIInputViewController {
     private func startPollingTranscript() {
         pollTimer?.invalidate()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
-            if let text = AppGroupStore.shared.consumePendingTranscript(), !text.isEmpty {
-                self?.textDocumentProxy.insertText(text)
-            }
+            self?.insertPendingTranscriptIfNeeded()
         }
     }
 

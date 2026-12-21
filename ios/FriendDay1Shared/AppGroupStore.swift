@@ -75,17 +75,21 @@ public final class AppGroupStore: @unchecked Sendable {
 
     public var apiToken: String {
         get {
-            if defaults.object(forKey: Key.apiToken) != nil {
-                return defaults.string(forKey: Key.apiToken) ?? ""
+            // 设置里保存的空字符串不能覆盖打包进 Info.plist 的内置令牌。
+            let saved = (defaults.string(forKey: Key.apiToken) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !saved.isEmpty {
+                return saved
             }
-            let bundled = Bundle.main.object(forInfoDictionaryKey: FriendDay1Config.apiTokenInfoKey) as? String
-            let trimmed = (bundled ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty || trimmed == "$(FRIEND_DAY1_API_TOKEN)" {
-                return FriendDay1Config.bundledAPIToken
-            }
-            return trimmed
+            return FriendDay1Config.bundledAPIToken
         }
-        set { defaults.set(newValue, forKey: Key.apiToken) }
+        set {
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                defaults.removeObject(forKey: Key.apiToken)
+            } else {
+                defaults.set(trimmed, forKey: Key.apiToken)
+            }
+        }
     }
 
     public var quietHoursEnabled: Bool {
@@ -145,9 +149,23 @@ public final class AppGroupStore: @unchecked Sendable {
         }
     }
 
+    /// 只读取，不清空；键盘成功插入后再调用 clearPendingTranscript()。
+    public func peekPendingTranscript() -> String? {
+        defaults.synchronize()
+        guard let value = pendingTranscript, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return value
+    }
+
+    public func clearPendingTranscript() {
+        defaults.removeObject(forKey: Key.pendingTranscript)
+        defaults.synchronize()
+    }
+
     public func consumePendingTranscript() -> String? {
-        let value = pendingTranscript
-        pendingTranscript = nil
+        let value = peekPendingTranscript()
+        clearPendingTranscript()
         return value
     }
 
