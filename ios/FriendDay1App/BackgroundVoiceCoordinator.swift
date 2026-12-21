@@ -4,6 +4,64 @@ import FriendDay1Shared
 import Speech
 import SwiftUI
 
+/// Thread-safe audio-render-thread capture state (accessed outside MainActor).
+private final class AudioTapState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isCapturing = false
+    private var audioFile: AVAudioFile?
+    private var fileURL: URL?
+    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var lastTapPublishTime: CFAbsoluteTime = 0
+
+    func begin(
+        file: AVAudioFile,
+        fileURL: URL,
+        request: SFSpeechAudioBufferRecognitionRequest?
+    ) {
+        lock.lock()
+        self.audioFile = file
+        self.fileURL = fileURL
+        self.recognitionRequest = request
+        self.isCapturing = true
+        self.lastTapPublishTime = 0
+        lock.unlock()
+    }
+
+    func end() -> (URL?, SFSpeechAudioBufferRecognitionRequest?) {
+        lock.lock()
+        self.isCapturing = false
+        let url = self.fileURL
+        self.fileURL = nil
+        self.audioFile = nil
+        let req = self.recognitionRequest
+        self.recognitionRequest = nil
+        lock.unlock()
+        return (url, req)
+    }
+
+    func processBuffer(_ buffer: AVAudioPCMBuffer) -> Bool {
+        lock.lock()
+        guard isCapturing else {
+            lock.unlock()
+            return false
+        }
+        let file = audioFile
+        let req = recognitionRequest
+        let now = CFAbsoluteTimeGetCurrent()
+        let shouldPublish = (now - lastTapPublishTime) >= 0.1
+        if shouldPublish {
+            lastTapPublishTime = now
+        }
+        lock.unlock()
+
+        if let file {
+            try? file.write(from: buffer)
+        }
+        req?.append(buffer)
+        return shouldPublish
+    }
+}
+
 /// Keeps a low-power silent audio session alive in the background so the Keyboard Extension
 /// can trigger in-place recording with live streaming partial text and Groq Whisper final polish
 /// without ever switching apps.
@@ -21,19 +79,12 @@ final class BackgroundVoiceCoordinator: ObservableObject {
     var onRemoteDataChanged: (() -> Void)?
 
     private let store = AppGroupStore.shared
+    private let tapState = AudioTapState()
     private var engine: AVAudioEngine?
     private var playerNode: AVAudioPlayerNode?
     private var heartbeatTimer: Timer?
     private var darwinTokens: [DarwinNotify.Token] = []
     private var interruptionObserver: NSObjectProtocol?
-
-    // Shared with audio render thread via captureLock
-    private let captureLock = NSLock()
-    private var isCapturing = false
-    private var activeAudioFile: AVAudioFile?
-    private var activeFileURL: URL?
-    private var activeRecognitionRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var lastTapPublishTime: CFAbsoluteTime = 0
 
     private var recognitionTask: SFSpeechRecognitionTask?
     private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
@@ -139,7 +190,7 @@ final class BackgroundVoiceCoordinator: ObservableObject {
         try session.setCategory(
             .playAndRecord,
             mode: .default,
-            options: [.mixWithOthers, .defaultToSpeaker, .allowBluetooth]
+            options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP]
         )
         try session.setActive(true, options: [])
 
@@ -158,15 +209,22 @@ final class BackgroundVoiceCoordinator: ObservableObject {
         let frameCount = AVAudioFrameCount(silentFormat.sampleRate)
         if let silentBuffer = AVAudioPCMBuffer(pcmFormat: silentFormat, frameCapacity: frameCount) {
             silentBuffer.frameLength = frameCount
-            // Buffer is zero-initialized (pure silence)
             player.scheduleBuffer(silentBuffer, at: nil, options: .loops, completionHandler: nil)
         }
 
         let inputNode = newEngine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
         inputNode.removeTap(onBus: 0)
+        let tapState = self.tapState
+        let store = self.store
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
-            self?.handleAudioTapBuffer(buffer)
+            guard tapState.processBuffer(buffer) else { return }
+            let level = Self.computeRMSLevel(buffer)
+            store.liveAudioLevel = level
+            DarwinNotify.post(FriendDarwinNotification.voiceUpdate)
+            Task { @MainActor [weak self] in
+                self?.liveAudioLevel = level
+            }
         }
 
         newEngine.prepare()
@@ -274,13 +332,7 @@ final class BackgroundVoiceCoordinator: ObservableObject {
             }
         }
 
-        captureLock.lock()
-        activeAudioFile = audioFile
-        activeFileURL = fileURL
-        activeRecognitionRequest = speechReq
-        isCapturing = true
-        lastTapPublishTime = 0
-        captureLock.unlock()
+        tapState.begin(file: audioFile, fileURL: fileURL, request: speechReq)
 
         livePartialText = ""
         liveAudioLevel = 0
@@ -309,15 +361,7 @@ final class BackgroundVoiceCoordinator: ObservableObject {
         let source = activeSource
         let fromKeyboard = activeFromKeyboard
 
-        captureLock.lock()
-        isCapturing = false
-        let fileURL = activeFileURL
-        activeFileURL = nil
-        activeAudioFile = nil
-        let req = activeRecognitionRequest
-        activeRecognitionRequest = nil
-        captureLock.unlock()
-
+        let (fileURL, req) = tapState.end()
         req?.endAudio()
         recognitionTask?.cancel()
         recognitionTask = nil
@@ -344,15 +388,7 @@ final class BackgroundVoiceCoordinator: ObservableObject {
         autoStopTask = nil
         activeSessionID = UUID()
 
-        captureLock.lock()
-        isCapturing = false
-        let fileURL = activeFileURL
-        activeFileURL = nil
-        activeAudioFile = nil
-        let req = activeRecognitionRequest
-        activeRecognitionRequest = nil
-        captureLock.unlock()
-
+        let (fileURL, req) = tapState.end()
         req?.endAudio()
         recognitionTask?.cancel()
         recognitionTask = nil
@@ -428,7 +464,6 @@ final class BackgroundVoiceCoordinator: ObservableObject {
             return
         }
 
-        // Sync newly created tasks or memories from smart intent
         if finalResult.intent == "add_task" {
             _ = try? await APIClient.shared.refreshTasks()
             WatchSessionManager.shared.pushSnapshot()
@@ -438,7 +473,6 @@ final class BackgroundVoiceCoordinator: ObservableObject {
             _ = try? await APIClient.shared.listMemories()
             onRemoteDataChanged?()
         } else if !fromKeyboard {
-            // In Main App, plain dictation saves as a voice memory
             store.addMemory(text: finalResult.text, source: "主App", enqueueRemote: false)
             _ = try? await APIClient.shared.saveMemoryRemote(text: finalResult.text, source: "主App")
             onRemoteDataChanged?()
@@ -461,39 +495,6 @@ final class BackgroundVoiceCoordinator: ObservableObject {
         } else {
             store.resetVoiceIPC()
             voiceState = "idle"
-        }
-    }
-
-    // MARK: - Audio Render Thread Callback
-
-    private nonisolated func handleAudioTapBuffer(_ buffer: AVAudioPCMBuffer) {
-        captureLock.lock()
-        guard isCapturing else {
-            captureLock.unlock()
-            return
-        }
-        let file = activeAudioFile
-        let req = activeRecognitionRequest
-        let now = CFAbsoluteTimeGetCurrent()
-        let shouldPublish = (now - lastTapPublishTime) >= 0.1
-        if shouldPublish {
-            lastTapPublishTime = now
-        }
-        captureLock.unlock()
-
-        if let file {
-            try? file.write(from: buffer)
-        }
-        req?.append(buffer)
-
-        guard shouldPublish else { return }
-
-        let level = Self.computeRMSLevel(buffer)
-        let store = self.store
-        store.liveAudioLevel = level
-        DarwinNotify.post(FriendDarwinNotification.voiceUpdate)
-        Task { @MainActor [weak self] in
-            self?.liveAudioLevel = level
         }
     }
 
