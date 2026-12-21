@@ -31,6 +31,7 @@ final class ReminderScheduler {
         center.removeAllPendingNotificationRequests()
 
         let store = AppGroupStore.shared
+        guard store.hourlyReminderEnabled else { return }
         guard let task = store.currentTask else { return }
 
         let hours = store.quietHoursEnabled ? Array(8...23) : Array(0...23)

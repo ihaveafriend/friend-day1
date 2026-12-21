@@ -11,7 +11,7 @@ from app.storage.sqlite_store import SQLiteStore
 @lru_cache
 def get_sqlite_store() -> SQLiteStore:
     settings = get_settings()
-    return SQLiteStore(settings.sqlite_file, seed_demo=True)
+    return SQLiteStore(settings.sqlite_file, seed_demo=False)
 
 
 def get_task_source() -> TaskSource:

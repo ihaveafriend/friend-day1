@@ -127,14 +127,28 @@ def delete_memory(memory_id: str) -> dict:
 async def asr_transcribe(
     file: UploadFile = File(...),
     cleanup: bool | None = Form(default=None),
+    detect_intent: bool = Form(default=True),
+    source: str = Form(default="键盘"),
 ) -> ASRResponse:
     audio = await file.read()
     if not audio:
         raise HTTPException(status_code=400, detail="音频为空")
-    return await transcribe_audio(
+    result = await transcribe_audio(
         get_settings(),
         audio,
         filename=file.filename or "audio.m4a",
         content_type=file.content_type or "audio/mp4",
         cleanup=cleanup,
+        detect_intent=detect_intent,
     )
+    resp = result.response
+    if resp.intent == "add_task" and result.task_title:
+        created = get_task_source().create_task(TaskCreate(title=result.task_title, source=source))
+        resp.created_task_id = created.id
+        resp.action_summary = f"已自动加入任务：{created.title}"
+    elif resp.intent == "add_memory" and result.memory_text:
+        created = get_task_source().create_memory(MemoryCreate(text=result.memory_text, source=source))
+        resp.created_memory_id = created.id
+        preview = created.text if len(created.text) <= 28 else created.text[:27] + "…"
+        resp.action_summary = f"已存入记忆库：{preview}"
+    return resp

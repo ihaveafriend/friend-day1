@@ -18,13 +18,40 @@ public final class AppGroupStore: @unchecked Sendable {
         static let backendURL = "fd1.backendURL"
         static let apiToken = "fd1.apiToken"
         static let quietHoursEnabled = "fd1.quietHoursEnabled"
+        static let hourlyReminderEnabled = "fd1.hourlyReminderEnabled"
         static let lastHourlyStamp = "fd1.lastHourlyStamp"
         static let offlineQueue = "fd1.offlineQueue"
+
+        // v0.3.0 Background Voice IPC
+        static let backgroundHeartbeat = "fd1.voice.heartbeat"
+        static let voiceState = "fd1.voice.state"
+        static let livePartialText = "fd1.voice.partialText"
+        static let liveAudioLevel = "fd1.voice.audioLevel"
+        static let finalTranscript = "fd1.voice.finalTranscript"
+        static let finalIntent = "fd1.voice.finalIntent"
+        static let actionSummary = "fd1.voice.actionSummary"
+        static let voiceResultID = "fd1.voice.resultID"
+        static let lastConsumedResultID = "fd1.voice.lastConsumedResultID"
+        static let voiceErrorMessage = "fd1.voice.errorMessage"
+
+        // v0.3.0 Onboarding & 2-hour Focus Banner Rhythm
+        static let hasCompletedOnboarding = "fd1.onboarding.completed"
+        static let focusBannerIntervalHours = "fd1.focusBanner.intervalHours"
+        static let lastFocusBannerShownAt = "fd1.focusBanner.lastShownAt"
+        static let firstInstalledAt = "fd1.firstInstalledAt"
     }
 
     public init(suiteName: String = FriendDay1Config.appGroupID) {
         self.defaults = UserDefaults(suiteName: suiteName) ?? .standard
-        seedDemoIfNeeded()
+        if defaults.double(forKey: Key.firstInstalledAt) == 0 {
+            defaults.set(Date().timeIntervalSince1970, forKey: Key.firstInstalledAt)
+        }
+        // Clean up any leftover demo tasks from earlier builds
+        let existing = decode([FriendTask].self, key: Key.tasks) ?? []
+        if existing.contains(where: { $0.id.hasPrefix("t_demo_") }) {
+            let cleaned = existing.filter { !$0.id.hasPrefix("t_demo_") }
+            encode(cleaned, key: Key.tasks)
+        }
     }
 
     public var tasks: [FriendTask] {
@@ -75,7 +102,6 @@ public final class AppGroupStore: @unchecked Sendable {
 
     public var apiToken: String {
         get {
-            // 设置里保存的空字符串不能覆盖打包进 Info.plist 的内置令牌。
             let saved = (defaults.string(forKey: Key.apiToken) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !saved.isEmpty {
                 return saved
@@ -100,10 +126,124 @@ public final class AppGroupStore: @unchecked Sendable {
         set { defaults.set(newValue, forKey: Key.quietHoursEnabled) }
     }
 
+    public var hourlyReminderEnabled: Bool {
+        get {
+            if defaults.object(forKey: Key.hourlyReminderEnabled) == nil { return true }
+            return defaults.bool(forKey: Key.hourlyReminderEnabled)
+        }
+        set { defaults.set(newValue, forKey: Key.hourlyReminderEnabled) }
+    }
+
     public var voiceCaptureMode: String {
         get { defaults.string(forKey: Key.voiceMode) ?? "dictation" }
         set { defaults.set(newValue, forKey: Key.voiceMode) }
     }
+
+    // MARK: - Background Voice IPC
+
+    public var backgroundHeartbeat: Double {
+        get { defaults.double(forKey: Key.backgroundHeartbeat) }
+        set { defaults.set(newValue, forKey: Key.backgroundHeartbeat) }
+    }
+
+    public var isBackgroundVoiceReady: Bool {
+        let hb = backgroundHeartbeat
+        guard hb > 0 else { return false }
+        return Date().timeIntervalSince1970 - hb < 8.0
+    }
+
+    public var voiceState: String {
+        get { defaults.string(forKey: Key.voiceState) ?? "idle" }
+        set { defaults.set(newValue, forKey: Key.voiceState) }
+    }
+
+    public var livePartialText: String {
+        get { defaults.string(forKey: Key.livePartialText) ?? "" }
+        set { defaults.set(newValue, forKey: Key.livePartialText) }
+    }
+
+    public var liveAudioLevel: Double {
+        get { defaults.double(forKey: Key.liveAudioLevel) }
+        set { defaults.set(newValue, forKey: Key.liveAudioLevel) }
+    }
+
+    public var finalTranscript: String {
+        get { defaults.string(forKey: Key.finalTranscript) ?? "" }
+        set { defaults.set(newValue, forKey: Key.finalTranscript) }
+    }
+
+    public var finalIntent: String {
+        get { defaults.string(forKey: Key.finalIntent) ?? "dictate" }
+        set { defaults.set(newValue, forKey: Key.finalIntent) }
+    }
+
+    public var actionSummary: String {
+        get { defaults.string(forKey: Key.actionSummary) ?? "" }
+        set { defaults.set(newValue, forKey: Key.actionSummary) }
+    }
+
+    public var voiceResultID: String {
+        get { defaults.string(forKey: Key.voiceResultID) ?? "" }
+        set { defaults.set(newValue, forKey: Key.voiceResultID) }
+    }
+
+    public var lastConsumedResultID: String {
+        get { defaults.string(forKey: Key.lastConsumedResultID) ?? "" }
+        set { defaults.set(newValue, forKey: Key.lastConsumedResultID) }
+    }
+
+    public var voiceErrorMessage: String {
+        get { defaults.string(forKey: Key.voiceErrorMessage) ?? "" }
+        set { defaults.set(newValue, forKey: Key.voiceErrorMessage) }
+    }
+
+    public func resetVoiceIPC() {
+        voiceState = "idle"
+        livePartialText = ""
+        liveAudioLevel = 0
+        voiceErrorMessage = ""
+    }
+
+    // MARK: - Onboarding & 2-Hour Focus Banner Rhythm
+
+    public var hasCompletedOnboarding: Bool {
+        get { defaults.bool(forKey: Key.hasCompletedOnboarding) }
+        set { defaults.set(newValue, forKey: Key.hasCompletedOnboarding) }
+    }
+
+    /// 2 = every 2 hours (default), 0 = off, -1 = always show
+    public var focusBannerIntervalHours: Int {
+        get {
+            if defaults.object(forKey: Key.focusBannerIntervalHours) == nil { return 2 }
+            return defaults.integer(forKey: Key.focusBannerIntervalHours)
+        }
+        set { defaults.set(newValue, forKey: Key.focusBannerIntervalHours) }
+    }
+
+    public var lastFocusBannerShownAt: Double {
+        get { defaults.double(forKey: Key.lastFocusBannerShownAt) }
+        set { defaults.set(newValue, forKey: Key.lastFocusBannerShownAt) }
+    }
+
+    public var firstInstalledAt: Double {
+        get { defaults.double(forKey: Key.firstInstalledAt) }
+        set { defaults.set(newValue, forKey: Key.firstInstalledAt) }
+    }
+
+    public func shouldShowFocusBanner(now: Date = Date()) -> Bool {
+        let interval = focusBannerIntervalHours
+        if interval == 0 { return false }
+        if interval < 0 { return true }
+        let ref = lastFocusBannerShownAt > 0 ? lastFocusBannerShownAt : firstInstalledAt
+        guard ref > 0 else { return false }
+        return now.timeIntervalSince1970 - ref >= Double(interval) * 3600.0
+    }
+
+    public func dismissFocusBanner(now: Date = Date()) {
+        lastFocusBannerShownAt = now.timeIntervalSince1970
+    }
+
+    // MARK: - Tasks & Memories
 
     public func complete(taskID: String, enqueueRemote: Bool = true) {
         let stamp = Self.timestamp()
@@ -120,25 +260,19 @@ public final class AppGroupStore: @unchecked Sendable {
         }
     }
 
-    public func replaceTasks(_ items: [FriendTask]) {
-        tasks = items
+    public func replaceTasks(_ incoming: [FriendTask]) {
+        tasks = incoming
     }
 
-    public func addMemory(text: String, source: String, kind: String = "voice_memory", enqueueRemote: Bool = true) {
+    public func addMemory(text: String, source: String, enqueueRemote: Bool = true) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        var items = memories
-        let item = MemoryItem(
-            id: "m_\(String(UUID().uuidString.prefix(12)))",
-            text: trimmed,
-            source: source,
-            kind: kind,
-            createdAt: Self.timestamp()
-        )
-        items.insert(item, at: 0)
-        memories = items
+        let item = MemoryItem(id: "m_\(UUID().uuidString.prefix(12))", text: trimmed, source: source, kind: "voice_memory", createdAt: Self.timestamp())
+        var list = memories
+        list.insert(item, at: 0)
+        memories = list
         if enqueueRemote {
-            enqueue(["op": "memory", "text": trimmed, "source": source, "kind": kind])
+            enqueue(["op": "memory", "text": trimmed, "source": source, "kind": "voice_memory"])
         }
     }
 
@@ -149,23 +283,24 @@ public final class AppGroupStore: @unchecked Sendable {
         }
     }
 
-    /// 只读取，不清空；键盘成功插入后再调用 clearPendingTranscript()。
     public func peekPendingTranscript() -> String? {
-        defaults.synchronize()
-        guard let value = pendingTranscript, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return nil
-        }
+        guard let value = pendingTranscript, !value.isEmpty else { return nil }
         return value
     }
 
     public func clearPendingTranscript() {
-        defaults.removeObject(forKey: Key.pendingTranscript)
-        defaults.synchronize()
+        pendingTranscript = nil
     }
 
     public func consumePendingTranscript() -> String? {
-        let value = peekPendingTranscript()
-        clearPendingTranscript()
+        guard let value = pendingTranscript, !value.isEmpty else { return nil }
+        pendingTranscript = nil
+        return value
+    }
+
+    public func consumePendingMemory() -> String? {
+        guard let value = pendingMemoryText, !value.isEmpty else { return nil }
+        pendingMemoryText = nil
         return value
     }
 
@@ -180,27 +315,29 @@ public final class AppGroupStore: @unchecked Sendable {
         offlineQueue = queue
     }
 
-    public static func timestamp(date: Date = Date()) -> String {
+    public func shouldShowHourlyBanner(now: Date = Date()) -> Bool {
+        let calendar = Calendar.current
+        let hour = calendar.component(.hour, from: now)
+        if quietHoursEnabled && hour < 8 {
+            return false
+        }
         let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "Asia/Singapore")
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter.string(from: date)
+        formatter.dateFormat = "yyyy-MM-dd-HH"
+        let stamp = formatter.string(from: now)
+        return defaults.string(forKey: Key.lastHourlyStamp) != stamp
     }
 
-    private func seedDemoIfNeeded() {
-        guard tasks.isEmpty else { return }
-        let stamp = Self.timestamp()
-        tasks = [
-            FriendTask(id: "t_demo_001", title: "把 Google 表格链接发给开发侧启动对接", priority: .p0, rowIndex: 1, source: "键盘", createdAt: stamp),
-            FriendTask(id: "t_demo_002", title: "确认 TestFlight 测试名单与开发者账号进度", priority: .p1, rowIndex: 2, source: "主App", createdAt: stamp),
-            FriendTask(id: "t_demo_003", title: "核对 VPS 健康检查与表格同步是否可用", priority: .p0, rowIndex: 3, source: "主App", createdAt: stamp),
-            FriendTask(id: "t_demo_004", title: "用三十秒语音复盘今日内容方向", priority: .p2, rowIndex: 4, source: "手表", createdAt: stamp),
-            FriendTask(id: "t_demo_005", title: "验证手表表盘只显示当前一条任务", priority: .p1, rowIndex: 5, source: "手表", createdAt: stamp),
-            FriendTask(id: "t_demo_006", title: "配置 08:00 到 24:00 整点提醒", priority: .p0, rowIndex: 6, source: "主App", createdAt: stamp),
-            FriendTask(id: "t_demo_007", title: "检查键盘顶部只保留任务打勾和更多菜单", priority: .p1, rowIndex: 7, source: "键盘", createdAt: stamp),
-            FriendTask(id: "t_demo_008", title: "整理个人记忆库可查可删流程", priority: .p2, rowIndex: 8, source: "主App", createdAt: stamp)
-        ]
+    public func markHourlyBannerShown(now: Date = Date()) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd-HH"
+        defaults.set(formatter.string(from: now), forKey: Key.lastHourlyStamp)
+    }
+
+    public static func timestamp(_ date: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.string(from: date)
     }
 
     private func encode<T: Encodable>(_ value: T, key: String) {

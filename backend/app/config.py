@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     asr_cleanup: bool = True
     groq_api_key: str = ""
     groq_asr_model: str = "whisper-large-v3-turbo"
+    groq_llm_model: str = "qwen/qwen3.8-27b"
     deepgram_api_key: str = ""
     deepgram_asr_model: str = "nova-2"
     bailian_api_key: str = ""

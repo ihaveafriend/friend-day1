@@ -1,16 +1,25 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 import httpx
 
 from app.asr.cleanup import cleanup_transcript
+from app.asr.intent import analyze_transcript
 from app.config import Settings
 from app.models import ASRResponse
 
 logger = logging.getLogger(__name__)
 
 MOCK_TEXT = "这是一段本地开发用的模拟转写结果，请配置云端语音密钥后获得真实识别。"
+
+
+@dataclass
+class TranscriptionOutput:
+    response: ASRResponse
+    task_title: str = ""
+    memory_text: str = ""
 
 
 def provider_ready(settings: Settings) -> bool:
@@ -30,7 +39,8 @@ async def transcribe_audio(
     filename: str = "audio.m4a",
     content_type: str = "audio/mp4",
     cleanup: bool | None = None,
-) -> ASRResponse:
+    detect_intent: bool = True,
+) -> TranscriptionOutput:
     provider = settings.asr_provider.lower().strip() or "groq"
     do_cleanup = settings.asr_cleanup if cleanup is None else cleanup
     mock = False
@@ -51,8 +61,28 @@ async def transcribe_audio(
         mock = True
         raw = MOCK_TEXT
 
-    text = cleanup_transcript(raw) if do_cleanup else raw.strip()
-    return ASRResponse(text=text, raw_text=raw, provider=provider, cleaned=do_cleanup, mock=mock)
+    fallback_text = cleanup_transcript(raw) if do_cleanup else raw.strip()
+    intent = "dictate"
+    task_title = ""
+    memory_text = ""
+    final_text = fallback_text
+
+    if detect_intent and not mock and raw.strip():
+        analyzed = await analyze_transcript(settings, raw, fallback_text)
+        final_text = analyzed.cleaned_text if do_cleanup else raw.strip()
+        intent = analyzed.intent
+        task_title = analyzed.task_title
+        memory_text = analyzed.memory_text
+
+    resp = ASRResponse(
+        text=final_text,
+        raw_text=raw,
+        provider=provider,
+        cleaned=do_cleanup,
+        mock=mock,
+        intent=intent,
+    )
+    return TranscriptionOutput(response=resp, task_title=task_title, memory_text=memory_text)
 
 
 async def _groq(settings: Settings, audio_bytes: bytes, filename: str, content_type: str) -> str:

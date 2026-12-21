@@ -118,10 +118,52 @@ public struct ASRResult: Codable, Sendable {
     public var provider: String
     public var cleaned: Bool
     public var mock: Bool
+    public var intent: String
+    public var actionSummary: String
+    public var createdTaskID: String?
+    public var createdMemoryID: String?
 
     enum CodingKeys: String, CodingKey {
-        case text, provider, cleaned, mock
+        case text, provider, cleaned, mock, intent
         case rawText = "raw_text"
+        case actionSummary = "action_summary"
+        case createdTaskID = "created_task_id"
+        case createdMemoryID = "created_memory_id"
+    }
+
+    public init(
+        text: String,
+        rawText: String,
+        provider: String,
+        cleaned: Bool,
+        mock: Bool = false,
+        intent: String = "dictate",
+        actionSummary: String = "",
+        createdTaskID: String? = nil,
+        createdMemoryID: String? = nil
+    ) {
+        self.text = text
+        self.rawText = rawText
+        self.provider = provider
+        self.cleaned = cleaned
+        self.mock = mock
+        self.intent = intent
+        self.actionSummary = actionSummary
+        self.createdTaskID = createdTaskID
+        self.createdMemoryID = createdMemoryID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        self.rawText = try c.decodeIfPresent(String.self, forKey: .rawText) ?? ""
+        self.provider = try c.decodeIfPresent(String.self, forKey: .provider) ?? "groq"
+        self.cleaned = try c.decodeIfPresent(Bool.self, forKey: .cleaned) ?? true
+        self.mock = try c.decodeIfPresent(Bool.self, forKey: .mock) ?? false
+        self.intent = try c.decodeIfPresent(String.self, forKey: .intent) ?? "dictate"
+        self.actionSummary = try c.decodeIfPresent(String.self, forKey: .actionSummary) ?? ""
+        self.createdTaskID = try c.decodeIfPresent(String.self, forKey: .createdTaskID)
+        self.createdMemoryID = try c.decodeIfPresent(String.self, forKey: .createdMemoryID)
     }
 }
 

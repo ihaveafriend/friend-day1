@@ -174,6 +174,10 @@ class ASRResponse(BaseModel):
     provider: str
     cleaned: bool
     mock: bool = False
+    intent: str = "dictate"
+    action_summary: str = ""
+    created_task_id: Optional[str] = None
+    created_memory_id: Optional[str] = None
 
 
 class HealthResponse(BaseModel):

@@ -106,7 +106,13 @@ public final class APIClient: @unchecked Sendable {
         }
     }
 
-    public func transcribe(audio: Data, filename: String = "clip.m4a") async throws -> ASRResult {
+    public func transcribe(
+        audio: Data,
+        filename: String = "clip.wav",
+        contentType: String = "audio/wav",
+        detectIntent: Bool = true,
+        source: String = "键盘"
+    ) async throws -> ASRResult {
         guard let url = URL(string: store.backendURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/api/asr/transcribe") else {
             throw APIClientError.invalidURL
         }
@@ -114,12 +120,23 @@ public final class APIClient: @unchecked Sendable {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 30
         applyAuth(&request)
 
         var body = Data()
         body.append("--\(boundary)\r\n")
+        body.append("Content-Disposition: form-data; name=\"detect_intent\"\r\n\r\n")
+        body.append(detectIntent ? "true" : "false")
+        body.append("\r\n")
+
+        body.append("--\(boundary)\r\n")
+        body.append("Content-Disposition: form-data; name=\"source\"\r\n\r\n")
+        body.append(source)
+        body.append("\r\n")
+
+        body.append("--\(boundary)\r\n")
         body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n")
-        body.append("Content-Type: audio/mp4\r\n\r\n")
+        body.append("Content-Type: \(contentType)\r\n\r\n")
         body.append(audio)
         body.append("\r\n--\(boundary)--\r\n")
         request.httpBody = body

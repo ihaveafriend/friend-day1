@@ -38,7 +38,7 @@ def now_sgt() -> str:
 class SQLiteStore(TaskSource):
     name = "sqlite"
 
-    def __init__(self, path: Path, seed_demo: bool = True) -> None:
+    def __init__(self, path: Path, seed_demo: bool = False) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()

@@ -2,18 +2,122 @@ import FriendDay1Shared
 import SwiftUI
 import UIKit
 
+@MainActor
+final class KeyboardStateModel: ObservableObject {
+    @Published var isBackgroundReady = false
+    @Published var voiceState: String = "idle"
+    @Published var livePartialText: String = ""
+    @Published var liveAudioLevel: Double = 0
+    @Published var toastMessage: String?
+    @Published var showFocusBanner = false
+    @Published var currentTask: FriendTask?
+
+    private let store = AppGroupStore.shared
+    private var toastClearTask: Task<Void, Never>?
+
+    func refreshFromStore(onInsertText: (String) -> Void) {
+        isBackgroundReady = store.isBackgroundVoiceReady
+        currentTask = store.currentTask
+        showFocusBanner = store.shouldShowFocusBanner()
+
+        // Legacy fallback pending transcript (if user ever came back from main app)
+        if let legacy = store.peekPendingTranscript() {
+            onInsertText(legacy)
+            store.clearPendingTranscript()
+        }
+
+        let state = store.voiceState
+        if state == "done" {
+            let resultID = store.voiceResultID
+            if !resultID.isEmpty && resultID != store.lastConsumedResultID {
+                store.lastConsumedResultID = resultID
+                let intent = store.finalIntent
+                let text = store.finalTranscript
+                let summary = store.actionSummary
+                store.resetVoiceIPC()
+                voiceState = "idle"
+                livePartialText = ""
+                liveAudioLevel = 0
+
+                if intent == "add_task" || intent == "add_memory" {
+                    let message = summary.isEmpty ? (intent == "add_task" ? "已自动加入任务" : "已存入记忆库") : summary
+                    showToast("✦ \(message)")
+                } else if !text.isEmpty {
+                    onInsertText(text)
+                }
+                return
+            } else {
+                store.resetVoiceIPC()
+                voiceState = "idle"
+                return
+            }
+        }
+
+        voiceState = state
+        livePartialText = store.livePartialText
+        liveAudioLevel = store.liveAudioLevel
+
+        let err = store.voiceErrorMessage
+        if !err.isEmpty && state == "idle" {
+            store.voiceErrorMessage = ""
+            showToast(err)
+        }
+    }
+
+    func dismissFocusBanner() {
+        store.dismissFocusBanner()
+        showFocusBanner = false
+    }
+
+    func showToast(_ message: String) {
+        toastClearTask?.cancel()
+        toastMessage = message
+        toastClearTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.toastMessage = nil
+        }
+    }
+}
+
 final class KeyboardViewController: UIInputViewController {
     private var host: UIHostingController<KeyboardRootView>?
+    private let stateModel = KeyboardStateModel()
     private var pollTimer: Timer?
+    private var darwinTokens: [DarwinNotify.Token] = []
     private var heightConstraint: NSLayoutConstraint?
-    private var foregroundObservers: [NSObjectProtocol] = []
-    private var isInsertingPendingTranscript = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(red: 2 / 255, green: 2 / 255, blue: 8 / 255, alpha: 1)
 
-        let host = UIHostingController(rootView: makeRootView())
+        let rootView = KeyboardRootView(
+            state: stateModel,
+            startInPlaceVoice: { [weak self] in
+                self?.handleMicTap()
+            },
+            stopInPlaceVoice: { [weak self] in
+                self?.handleStopTap()
+            },
+            cancelInPlaceVoice: { [weak self] in
+                self?.handleCancelTap()
+            },
+            insertText: { [weak self] text in
+                self?.textDocumentProxy.insertText(text)
+            },
+            deleteBackward: { [weak self] in
+                self?.textDocumentProxy.deleteBackward()
+            },
+            openHostApp: { [weak self] path in
+                self?.openHostApp(path: path)
+            },
+            switchKeyboard: { [weak self] in
+                self?.advanceToNextInputMode()
+            },
+            needsInputModeSwitchKey: needsInputModeSwitchKey
+        )
+
+        let host = UIHostingController(rootView: rootView)
         host.view.backgroundColor = .clear
         addChild(host)
         view.addSubview(host.view)
@@ -25,61 +129,27 @@ final class KeyboardViewController: UIInputViewController {
             host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         host.didMove(toParent: self)
-
-        // 从主 App 语音输入返回时，键盘可能不会重新走 viewWillAppear，这里额外监听回到前台。
-        let center = NotificationCenter.default
-        for name in [UIApplication.willEnterForegroundNotification, UIScene.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification] {
-            foregroundObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                self?.schedulePendingTranscriptChecks()
-            })
-        }
         self.host = host
 
-        let height = view.heightAnchor.constraint(equalToConstant: 268)
+        let height = view.heightAnchor.constraint(equalToConstant: 256)
         height.priority = .defaultHigh
         height.isActive = true
         heightConstraint = height
+
+        darwinTokens = [
+            DarwinNotify.observe(FriendDarwinNotification.voiceUpdate) { [weak self] in
+                self?.syncState()
+            },
+            DarwinNotify.observe(FriendDarwinNotification.voiceDone) { [weak self] in
+                self?.syncState()
+            }
+        ]
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        startPollingTranscript()
-        reloadKeyboard()
-        schedulePendingTranscriptChecks()
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        schedulePendingTranscriptChecks()
-    }
-
-    override func textDidChange(_ textInput: UITextInput?) {
-        super.textDidChange(textInput)
-        insertPendingTranscriptIfNeeded()
-    }
-
-    deinit {
-        for observer in foregroundObservers {
-            NotificationCenter.default.removeObserver(observer)
-        }
-    }
-
-    /// 键盘重新出现后，宿主输入框有时要过一小会儿才可用，分几次补查。
-    private func schedulePendingTranscriptChecks() {
-        for delay in [0.0, 0.25, 0.6, 1.2] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                self?.insertPendingTranscriptIfNeeded()
-            }
-        }
-    }
-
-    private func insertPendingTranscriptIfNeeded() {
-        guard !isInsertingPendingTranscript else { return }
-        guard let text = AppGroupStore.shared.peekPendingTranscript() else { return }
-        isInsertingPendingTranscript = true
-        textDocumentProxy.insertText(text)
-        AppGroupStore.shared.clearPendingTranscript()
-        isInsertingPendingTranscript = false
+        syncState()
+        startPolling()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -88,45 +158,40 @@ final class KeyboardViewController: UIInputViewController {
         pollTimer = nil
     }
 
-    private func makeRootView() -> KeyboardRootView {
-        KeyboardRootView(
-            insertText: { [weak self] text in
-                self?.textDocumentProxy.insertText(text)
-            },
-            deleteBackward: { [weak self] in
-                self?.textDocumentProxy.deleteBackward()
-            },
-            openHostApp: { [weak self] path in
-                self?.openHostApp(path: path)
-            },
-            completeCurrent: { [weak self] in
-                self?.completeCurrentTask()
-            },
-            switchKeyboard: { [weak self] in
-                self?.advanceToNextInputMode()
-            },
-            needsInputModeSwitchKey: needsInputModeSwitchKey
-        )
-    }
-
-    private func reloadKeyboard() {
-        host?.rootView = makeRootView()
-    }
-
-    private func completeCurrentTask() {
-        guard let task = AppGroupStore.shared.currentTask else { return }
-        AppGroupStore.shared.complete(taskID: task.id)
-        reloadKeyboard()
-        Task {
-            try? await APIClient.shared.completeRemote(taskID: task.id)
-        }
-    }
-
-    private func startPollingTranscript() {
+    private func startPolling() {
         pollTimer?.invalidate()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
-            self?.insertPendingTranscriptIfNeeded()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
+            self?.syncState()
         }
+    }
+
+    private func syncState() {
+        stateModel.refreshFromStore { [weak self] text in
+            self?.textDocumentProxy.insertText(text)
+        }
+    }
+
+    private func handleMicTap() {
+        if AppGroupStore.shared.isBackgroundVoiceReady {
+            stateModel.voiceState = "recording"
+            stateModel.livePartialText = ""
+            stateModel.liveAudioLevel = 0.08
+            DarwinNotify.post(FriendDarwinNotification.voiceStart)
+        } else {
+            openHostApp(path: "activate")
+        }
+    }
+
+    private func handleStopTap() {
+        stateModel.voiceState = "processing"
+        DarwinNotify.post(FriendDarwinNotification.voiceStop)
+    }
+
+    private func handleCancelTap() {
+        stateModel.voiceState = "idle"
+        stateModel.livePartialText = ""
+        stateModel.liveAudioLevel = 0
+        DarwinNotify.post(FriendDarwinNotification.voiceCancel)
     }
 
     private func openHostApp(path: String) {
