@@ -7,6 +7,10 @@ public enum FriendDarwinNotification {
     public static let voiceCancel = "com.friendday1.voice.cancel"
     public static let voiceUpdate = "com.friendday1.voice.update"
     public static let voiceDone = "com.friendday1.voice.done"
+    /// Keyboard -> main app: "are you alive?" (also counts as user activity)
+    public static let ping = "com.friendday1.ping"
+    /// Main app -> keyboard: "yes, keep-alive is running"
+    public static let pong = "com.friendday1.pong"
 }
 
 public enum DarwinNotify {

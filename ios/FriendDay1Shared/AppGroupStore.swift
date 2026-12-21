@@ -139,69 +139,97 @@ public final class AppGroupStore: @unchecked Sendable {
         set { defaults.set(newValue, forKey: Key.voiceMode) }
     }
 
-    // MARK: - Background Voice IPC
+    // MARK: - Background Voice IPC (file-based, see VoiceChannelFile)
+
+    private var channel: VoiceChannelFile { VoiceChannelFile.shared }
+
+    /// true when this process can reach the shared App Group container.
+    public var isAppGroupAvailable: Bool { channel.isContainerAvailable }
+
+    public var voiceChannelSnapshot: VoiceChannelSnapshot { channel.read() }
 
     public var backgroundHeartbeat: Double {
-        get { defaults.double(forKey: Key.backgroundHeartbeat) }
-        set { defaults.set(newValue, forKey: Key.backgroundHeartbeat) }
+        get { channel.read().heartbeat }
+        set {
+            channel.update {
+                $0.heartbeat = newValue
+                $0.keepAlive = newValue > 0
+            }
+        }
     }
 
     public var isBackgroundVoiceReady: Bool {
-        let hb = backgroundHeartbeat
-        guard hb > 0 else { return false }
-        return Date().timeIntervalSince1970 - hb < 8.0
+        channel.isReady(channel.read())
+    }
+
+    /// Main app heartbeat. keepAlive=false clears it (manual stop or idle sleep).
+    public func writeHeartbeat(keepAlive: Bool = true, slept: Bool = false) {
+        channel.update {
+            if keepAlive {
+                $0.heartbeat = Date().timeIntervalSince1970
+                $0.keepAlive = true
+                $0.sleptAt = 0
+            } else {
+                $0.heartbeat = 0
+                $0.keepAlive = false
+                if slept { $0.sleptAt = Date().timeIntervalSince1970 }
+            }
+        }
     }
 
     public var voiceState: String {
-        get { defaults.string(forKey: Key.voiceState) ?? "idle" }
-        set { defaults.set(newValue, forKey: Key.voiceState) }
+        get { channel.read().state }
+        set { channel.update { $0.state = newValue } }
     }
 
     public var livePartialText: String {
-        get { defaults.string(forKey: Key.livePartialText) ?? "" }
-        set { defaults.set(newValue, forKey: Key.livePartialText) }
+        get { channel.read().partialText }
+        set { channel.update { $0.partialText = newValue } }
     }
 
     public var liveAudioLevel: Double {
-        get { defaults.double(forKey: Key.liveAudioLevel) }
-        set { defaults.set(newValue, forKey: Key.liveAudioLevel) }
+        get { channel.read().audioLevel }
+        set { channel.update { $0.audioLevel = newValue } }
     }
 
     public var finalTranscript: String {
-        get { defaults.string(forKey: Key.finalTranscript) ?? "" }
-        set { defaults.set(newValue, forKey: Key.finalTranscript) }
+        get { channel.read().finalTranscript }
+        set { channel.update { $0.finalTranscript = newValue } }
     }
 
     public var finalIntent: String {
-        get { defaults.string(forKey: Key.finalIntent) ?? "dictate" }
-        set { defaults.set(newValue, forKey: Key.finalIntent) }
+        get { channel.read().finalIntent }
+        set { channel.update { $0.finalIntent = newValue } }
     }
 
     public var actionSummary: String {
-        get { defaults.string(forKey: Key.actionSummary) ?? "" }
-        set { defaults.set(newValue, forKey: Key.actionSummary) }
+        get { channel.read().actionSummary }
+        set { channel.update { $0.actionSummary = newValue } }
     }
 
     public var voiceResultID: String {
-        get { defaults.string(forKey: Key.voiceResultID) ?? "" }
-        set { defaults.set(newValue, forKey: Key.voiceResultID) }
+        get { channel.read().resultID }
+        set { channel.update { $0.resultID = newValue } }
     }
 
+    /// Stored locally in this process: only the keyboard consumes results, so no cross-process write races.
     public var lastConsumedResultID: String {
         get { defaults.string(forKey: Key.lastConsumedResultID) ?? "" }
         set { defaults.set(newValue, forKey: Key.lastConsumedResultID) }
     }
 
     public var voiceErrorMessage: String {
-        get { defaults.string(forKey: Key.voiceErrorMessage) ?? "" }
-        set { defaults.set(newValue, forKey: Key.voiceErrorMessage) }
+        get { channel.read().errorMessage }
+        set { channel.update { $0.errorMessage = newValue } }
     }
 
     public func resetVoiceIPC() {
-        voiceState = "idle"
-        livePartialText = ""
-        liveAudioLevel = 0
-        voiceErrorMessage = ""
+        channel.update {
+            $0.state = "idle"
+            $0.partialText = ""
+            $0.audioLevel = 0
+            $0.errorMessage = ""
+        }
     }
 
     // MARK: - Onboarding & 2-Hour Focus Banner Rhythm

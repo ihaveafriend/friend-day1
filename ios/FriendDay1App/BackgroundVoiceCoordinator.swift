@@ -5,6 +5,8 @@ import Speech
 import SwiftUI
 
 /// Thread-safe audio-render-thread capture state (accessed outside MainActor).
+/// Also refreshes the keep-alive heartbeat from the audio thread (throttled), so the
+/// heartbeat never depends on a run-loop Timer that iOS may pause in the background.
 private final class AudioTapState: @unchecked Sendable {
     private let lock = NSLock()
     private var isCapturing = false
@@ -12,6 +14,7 @@ private final class AudioTapState: @unchecked Sendable {
     private var fileURL: URL?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var lastTapPublishTime: CFAbsoluteTime = 0
+    private var lastHeartbeatTime: CFAbsoluteTime = 0
 
     func begin(
         file: AVAudioFile,
@@ -39,11 +42,12 @@ private final class AudioTapState: @unchecked Sendable {
         return (url, req)
     }
 
-    func processBuffer(_ buffer: AVAudioPCMBuffer) -> Bool {
+    /// Returns (shouldPublishLevel, shouldWriteHeartbeat). When not capturing both are false.
+    func processBuffer(_ buffer: AVAudioPCMBuffer) -> (Bool, Bool) {
         lock.lock()
         guard isCapturing else {
             lock.unlock()
-            return false
+            return (false, false)
         }
         let file = audioFile
         let req = recognitionRequest
@@ -52,24 +56,38 @@ private final class AudioTapState: @unchecked Sendable {
         if shouldPublish {
             lastTapPublishTime = now
         }
+        let shouldHeartbeat = (now - lastHeartbeatTime) >= 1.5
+        if shouldHeartbeat {
+            lastHeartbeatTime = now
+        }
         lock.unlock()
 
         if let file {
             try? file.write(from: buffer)
         }
         req?.append(buffer)
-        return shouldPublish
+        return (shouldPublish, shouldHeartbeat)
     }
 }
 
 /// Keeps a low-power silent audio session alive in the background so the Keyboard Extension
 /// can trigger in-place recording with live streaming partial text and Groq Whisper final polish
 /// without ever switching apps.
+///
+/// Idle keep-alive = silent playback only (category .playback): the microphone is NOT held, so the
+/// orange mic pill is off and there is no speech recognition or audio analysis while idle.
+/// The mic input is only attached while the user is actually recording.
+/// After 15 minutes without any recording or keyboard ping the channel sleeps completely.
 @MainActor
 final class BackgroundVoiceCoordinator: ObservableObject {
     static let shared = BackgroundVoiceCoordinator()
 
+    /// Idle auto-sleep timeout.
+    static let idleSleepInterval: TimeInterval = 15 * 60
+
     @Published var isKeepAliveActive = false
+    /// true when the channel was stopped automatically by the idle timeout.
+    @Published var didAutoSleep = false
     @Published var voiceState: String = "idle"
     @Published var livePartialText: String = ""
     @Published var liveAudioLevel: Double = 0
@@ -82,9 +100,12 @@ final class BackgroundVoiceCoordinator: ObservableObject {
     private let tapState = AudioTapState()
     private var engine: AVAudioEngine?
     private var playerNode: AVAudioPlayerNode?
-    private var heartbeatTimer: Timer?
+    private var heartbeatTimer: DispatchSourceTimer?
     private var darwinTokens: [DarwinNotify.Token] = []
     private var interruptionObserver: NSObjectProtocol?
+    private var configurationObserver: NSObjectProtocol?
+    private var lastActivityAt = Date()
+    private var micAttached = false
 
     private var recognitionTask: SFSpeechRecognitionTask?
     private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
@@ -96,6 +117,8 @@ final class BackgroundVoiceCoordinator: ObservableObject {
     private init() {
         registerDarwinObservers()
         registerInterruptionObserver()
+        // Start from a clean slate: if the app was killed, an old heartbeat file must not linger.
+        store.writeHeartbeat(keepAlive: false)
     }
 
     private func registerDarwinObservers() {
@@ -114,8 +137,25 @@ final class BackgroundVoiceCoordinator: ObservableObject {
                 Task { @MainActor [weak self] in
                     self?.cancelCapture()
                 }
+            },
+            // Ping/pong handshake: keyboard asks, we answer immediately if the channel is alive.
+            DarwinNotify.observe(FriendDarwinNotification.ping) { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.handlePing()
+                }
             }
         ]
+    }
+
+    private func handlePing() {
+        guard isKeepAliveActive else { return }
+        if engine?.isRunning != true {
+            try? startIdleEngine()
+        }
+        guard engine?.isRunning == true else { return }
+        noteActivity()
+        writeHeartbeat()
+        DarwinNotify.post(FriendDarwinNotification.pong)
     }
 
     private func registerInterruptionObserver() {
@@ -130,7 +170,11 @@ final class BackgroundVoiceCoordinator: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if type == .ended, self.isKeepAliveActive {
-                    try? self.restartAudioEngine()
+                    if self.voiceState == "recording" {
+                        self.cancelCapture()
+                    }
+                    try? self.startIdleEngine()
+                    self.writeHeartbeat()
                 }
             }
         }
@@ -167,23 +211,98 @@ final class BackgroundVoiceCoordinator: ObservableObject {
             isKeepAliveActive = false
             return false
         }
+        noteActivity()
+        didAutoSleep = false
         if isKeepAliveActive, let engine, engine.isRunning {
             writeHeartbeat()
+            DarwinNotify.post(FriendDarwinNotification.pong)
             return true
         }
         do {
-            try restartAudioEngine()
-            startHeartbeat()
+            try startIdleEngine()
             isKeepAliveActive = true
+            startHeartbeat()
+            writeHeartbeat()
+            DarwinNotify.post(FriendDarwinNotification.pong)
             return true
         } catch {
             isKeepAliveActive = false
+            store.writeHeartbeat(keepAlive: false)
             lastErrorMessage = "无法激活语音通道：\(error.localizedDescription)"
             return false
         }
     }
 
-    private func restartAudioEngine() throws {
+    /// Stop the channel completely (manual tap on the status pill). Releases audio and clears heartbeat.
+    func deactivateKeepAlive(autoSleep: Bool = false) {
+        if voiceState == "recording" {
+            cancelCapture()
+        }
+        isKeepAliveActive = false
+        stopHeartbeat()
+        stopAudioEngineOnly()
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        didAutoSleep = autoSleep
+        store.writeHeartbeat(keepAlive: false, slept: autoSleep)
+        if store.voiceState != "done" {
+            store.resetVoiceIPC()
+        }
+    }
+
+    /// Status pill tap: stop when running, (re)start when stopped/asleep.
+    func toggleKeepAlive() async {
+        if isKeepAliveActive {
+            deactivateKeepAlive(autoSleep: false)
+        } else {
+            await activateKeepAlive()
+        }
+    }
+
+    private func noteActivity() {
+        lastActivityAt = Date()
+    }
+
+    private func makeSilentPlayer(on engine: AVAudioEngine) -> AVAudioPlayerNode {
+        let player = AVAudioPlayerNode()
+        engine.attach(player)
+
+        let mixerFormat = engine.mainMixerNode.outputFormat(forBus: 0)
+        let silentFormat = AVAudioFormat(
+            standardFormatWithSampleRate: mixerFormat.sampleRate > 0 ? mixerFormat.sampleRate : 44100,
+            channels: 1
+        )!
+        engine.connect(player, to: engine.mainMixerNode, format: silentFormat)
+        player.volume = 0.0
+
+        let frameCount = AVAudioFrameCount(silentFormat.sampleRate)
+        if let silentBuffer = AVAudioPCMBuffer(pcmFormat: silentFormat, frameCapacity: frameCount) {
+            silentBuffer.frameLength = frameCount
+            player.scheduleBuffer(silentBuffer, at: nil, options: .loops, completionHandler: nil)
+        }
+        return player
+    }
+
+    /// Idle: silent playback only. No microphone input, no tap, no recognition.
+    private func startIdleEngine() throws {
+        stopAudioEngineOnly()
+
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try session.setActive(true, options: [])
+
+        let newEngine = AVAudioEngine()
+        let player = makeSilentPlayer(on: newEngine)
+        newEngine.prepare()
+        try newEngine.start()
+        player.play()
+
+        self.engine = newEngine
+        self.playerNode = player
+        self.micAttached = false
+    }
+
+    /// Recording: switch to playAndRecord and attach the mic tap.
+    private func startRecordingEngine() throws {
         stopAudioEngineOnly()
 
         let session = AVAudioSession.sharedInstance()
@@ -195,30 +314,22 @@ final class BackgroundVoiceCoordinator: ObservableObject {
         try session.setActive(true, options: [])
 
         let newEngine = AVAudioEngine()
-        let player = AVAudioPlayerNode()
-        newEngine.attach(player)
-
-        let mixerFormat = newEngine.mainMixerNode.outputFormat(forBus: 0)
-        let silentFormat = AVAudioFormat(
-            standardFormatWithSampleRate: mixerFormat.sampleRate > 0 ? mixerFormat.sampleRate : 44100,
-            channels: 1
-        )!
-        newEngine.connect(player, to: newEngine.mainMixerNode, format: silentFormat)
-        player.volume = 0.0
-
-        let frameCount = AVAudioFrameCount(silentFormat.sampleRate)
-        if let silentBuffer = AVAudioPCMBuffer(pcmFormat: silentFormat, frameCapacity: frameCount) {
-            silentBuffer.frameLength = frameCount
-            player.scheduleBuffer(silentBuffer, at: nil, options: .loops, completionHandler: nil)
-        }
+        let player = makeSilentPlayer(on: newEngine)
 
         let inputNode = newEngine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0 else {
+            throw NSError(domain: "FriendDay1", code: -1, userInfo: [NSLocalizedDescriptionKey: "麦克风暂不可用"])
+        }
         inputNode.removeTap(onBus: 0)
         let tapState = self.tapState
         let store = self.store
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
-            guard tapState.processBuffer(buffer) else { return }
+            let (shouldPublish, shouldHeartbeat) = tapState.processBuffer(buffer)
+            if shouldHeartbeat {
+                store.writeHeartbeat()
+            }
+            guard shouldPublish else { return }
             let level = Self.computeRMSLevel(buffer)
             store.liveAudioLevel = level
             DarwinNotify.post(FriendDarwinNotification.voiceUpdate)
@@ -233,34 +344,75 @@ final class BackgroundVoiceCoordinator: ObservableObject {
 
         self.engine = newEngine
         self.playerNode = player
+        self.micAttached = true
+    }
+
+    /// Back to idle silent playback after a recording ends (releases the microphone).
+    private func returnToIdleIfNeeded() {
+        guard isKeepAliveActive else { return }
+        if micAttached || engine?.isRunning != true {
+            try? startIdleEngine()
+        }
         writeHeartbeat()
     }
 
     private func stopAudioEngineOnly() {
         playerNode?.stop()
-        engine?.inputNode.removeTap(onBus: 0)
+        if micAttached {
+            engine?.inputNode.removeTap(onBus: 0)
+        }
         engine?.stop()
         playerNode = nil
         engine = nil
+        micAttached = false
     }
 
     private func startHeartbeat() {
-        heartbeatTimer?.invalidate()
-        writeHeartbeat()
-        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        stopHeartbeat()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 2.0, repeating: 2.0, leeway: .milliseconds(500))
+        timer.setEventHandler { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                if self.engine?.isRunning == true {
-                    self.writeHeartbeat()
-                } else if self.isKeepAliveActive {
-                    try? self.restartAudioEngine()
+                self?.heartbeatTick()
+            }
+        }
+        heartbeatTimer = timer
+        timer.resume()
+    }
+
+    private func stopHeartbeat() {
+        heartbeatTimer?.cancel()
+        heartbeatTimer = nil
+    }
+
+    private func heartbeatTick() {
+        guard isKeepAliveActive else { return }
+        let busy = voiceState == "recording" || voiceState == "processing"
+        if busy {
+            noteActivity()
+        } else if Date().timeIntervalSince(lastActivityAt) >= Self.idleSleepInterval {
+            // 15 minutes idle: sleep completely, release audio, clear heartbeat.
+            deactivateKeepAlive(autoSleep: true)
+            return
+        }
+        if engine?.isRunning == true {
+            writeHeartbeat()
+        } else {
+            do {
+                if voiceState == "recording" {
+                    // Engine died mid-recording; abort cleanly and go idle.
+                    cancelCapture()
                 }
+                try startIdleEngine()
+                writeHeartbeat()
+            } catch {
+                // Keep trying on the next tick; heartbeat will go stale and keyboard shows activate.
             }
         }
     }
 
     private func writeHeartbeat() {
-        store.backgroundHeartbeat = Date().timeIntervalSince1970
+        store.writeHeartbeat(keepAlive: true)
     }
 
     // MARK: - Capture Lifecycle
@@ -269,7 +421,8 @@ final class BackgroundVoiceCoordinator: ObservableObject {
         if voiceState == "recording" || voiceState == "processing" {
             return
         }
-        guard engine?.isRunning == true else {
+        noteActivity()
+        guard isKeepAliveActive, engine?.isRunning == true else {
             Task {
                 let ok = await activateKeepAlive()
                 if ok {
@@ -283,8 +436,21 @@ final class BackgroundVoiceCoordinator: ObservableObject {
             return
         }
 
+        // Attach the microphone only now (idle keep-alive does not hold the mic).
+        do {
+            try startRecordingEngine()
+        } catch {
+            lastErrorMessage = "无法启动录音：\(error.localizedDescription)"
+            store.voiceErrorMessage = "无法启动录音，请重试"
+            store.voiceState = "idle"
+            DarwinNotify.post(FriendDarwinNotification.voiceUpdate)
+            try? startIdleEngine()
+            return
+        }
+
         guard let inputFormat = engine?.inputNode.outputFormat(forBus: 0),
               inputFormat.sampleRate > 0 else {
+            returnToIdleIfNeeded()
             return
         }
 
@@ -307,6 +473,7 @@ final class BackgroundVoiceCoordinator: ObservableObject {
 
         guard let audioFile = try? AVAudioFile(forWriting: fileURL, settings: settings) else {
             lastErrorMessage = "无法创建录音文件"
+            returnToIdleIfNeeded()
             return
         }
 
@@ -365,6 +532,8 @@ final class BackgroundVoiceCoordinator: ObservableObject {
         req?.endAudio()
         recognitionTask?.cancel()
         recognitionTask = nil
+        noteActivity()
+        returnToIdleIfNeeded()
 
         liveAudioLevel = 0
         voiceState = "processing"
@@ -400,6 +569,8 @@ final class BackgroundVoiceCoordinator: ObservableObject {
         livePartialText = ""
         liveAudioLevel = 0
         voiceState = "idle"
+        noteActivity()
+        returnToIdleIfNeeded()
         store.resetVoiceIPC()
         DarwinNotify.post(FriendDarwinNotification.voiceUpdate)
     }
@@ -454,6 +625,10 @@ final class BackgroundVoiceCoordinator: ObservableObject {
         }
 
         guard activeSessionID == sessionID else { return }
+        defer {
+            noteActivity()
+            returnToIdleIfNeeded()
+        }
 
         guard let finalResult = result, !finalResult.text.isEmpty else {
             lastErrorMessage = "没有识别到内容，请再说一次"

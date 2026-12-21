@@ -107,6 +107,20 @@ final class AppModel: ObservableObject {
         return ok
     }
 
+    /// Status pill tap: stop the background channel when running, restart it when stopped or asleep.
+    func toggleBackgroundVoice() async {
+        let wasActive = voice.isKeepAliveActive
+        await voice.toggleKeepAlive()
+        if wasActive {
+            activationNotice = nil
+            flash("语音通道已关闭，麦克风已释放")
+        } else if voice.isKeepAliveActive {
+            flash("✓ 原地语音通道已开启")
+        } else {
+            flash("请在系统设置中允许麦克风权限")
+        }
+    }
+
     func completeOnboarding() {
         store.hasCompletedOnboarding = true
         hasCompletedOnboarding = true

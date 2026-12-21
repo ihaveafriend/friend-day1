@@ -83,13 +83,13 @@ struct ContentView: View {
             Spacer()
 
             Button {
-                Task { await model.activateBackgroundVoice() }
+                Task { await model.toggleBackgroundVoice() }
             } label: {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(voice.isKeepAliveActive ? FriendPalette.gold : FriendPalette.warmWhite.opacity(0.35))
                         .frame(width: 7, height: 7)
-                    Text(voice.isKeepAliveActive ? "语音通道保活中" : "点按激活语音")
+                    Text(voice.isKeepAliveActive ? "语音通道保活中 · 点按关闭" : (voice.didAutoSleep ? "已休眠省电 · 点按开启" : "点按激活语音"))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(voice.isKeepAliveActive ? FriendPalette.gold : FriendPalette.warmWhite.opacity(0.7))
                 }
