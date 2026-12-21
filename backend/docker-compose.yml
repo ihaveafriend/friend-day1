@@ -1,0 +1,11 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      SQLITE_PATH: /app/data/friend_day1.db
+      ASR_PROVIDER: groq
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped

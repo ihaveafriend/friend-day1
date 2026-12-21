@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>method</key>
+	<string>app-store-connect</string>
+	<key>signingStyle</key>
+	<string>manual</string>
+	<key>teamID</key>
+	<string>35CL48T7Q3</string>
+	<key>signingCertificate</key>
+	<string>Apple Distribution</string>
+	<key>uploadSymbols</key>
+	<true/>
+	<key>destination</key>
+	<string>export</string>
+	<key>provisioningProfiles</key>
+	<dict>
+		<key>com.friendday1.app</key>
+		<string>FriendDay1 App Store</string>
+		<key>com.friendday1.app.keyboard</key>
+		<string>FriendDay1 Keyboard App Store</string>
+		<key>com.friendday1.app.watchkitapp</key>
+		<string>FriendDay1 Watch App Store</string>
+		<key>com.friendday1.app.watchkitapp.widget</key>
+		<string>FriendDay1 Watch Widget App Store</string>
+	</dict>
+</dict>
+</plist>
