@@ -45,13 +45,17 @@ private final class AudioTapState: @unchecked Sendable {
     /// Returns (shouldPublishLevel, shouldWriteHeartbeat). When not capturing both are false.
     func processBuffer(_ buffer: AVAudioPCMBuffer) -> (Bool, Bool) {
         lock.lock()
-        guard isCapturing else {
-            lock.unlock()
-            return (false, false)
-        }
+        let capturing = isCapturing
         let file = audioFile
         let req = recognitionRequest
         let now = CFAbsoluteTimeGetCurrent()
+        if !capturing {
+            // Idle warm channel: do nothing except a throttled heartbeat (no file, no recognition, no level).
+            let hb = (now - lastHeartbeatTime) >= 2.0
+            if hb { lastHeartbeatTime = now }
+            lock.unlock()
+            return (false, hb)
+        }
         let shouldPublish = (now - lastTapPublishTime) >= 0.1
         if shouldPublish {
             lastTapPublishTime = now
@@ -74,10 +78,14 @@ private final class AudioTapState: @unchecked Sendable {
 /// can trigger in-place recording with live streaming partial text and Groq Whisper final polish
 /// without ever switching apps.
 ///
-/// Idle keep-alive = silent playback only (category .playback): the microphone is NOT held, so the
-/// orange mic pill is off and there is no speech recognition or audio analysis while idle.
-/// The mic input is only attached while the user is actually recording.
-/// After 15 minutes without any recording or keyboard ping the channel sleeps completely.
+/// Keep-alive (Option A, approved): the audio session stays in .playAndRecord with the mic input tap
+/// installed from the moment the channel is activated in the foreground, for the whole 15-minute
+/// active window. iOS does not allow a background app to switch from .playback to .playAndRecord,
+/// so the mic channel must already be warm when the keyboard sends voiceStart; recording then only
+/// flips the tap into capture mode (no engine/session change in the background).
+/// While idle the tap discards buffers (only a throttled heartbeat): no file writes, no recognition.
+/// After 15 minutes without any recording or keyboard ping the channel sleeps completely and the
+/// orange mic indicator turns off.
 @MainActor
 final class BackgroundVoiceCoordinator: ObservableObject {
     static let shared = BackgroundVoiceCoordinator()
@@ -282,27 +290,9 @@ final class BackgroundVoiceCoordinator: ObservableObject {
         return player
     }
 
-    /// Idle: silent playback only. No microphone input, no tap, no recognition.
+    /// Warm keep-alive: .playAndRecord session + mic input tap installed once, up front (foreground).
+    /// The tap ignores buffers until tapState.begin(...) is called for a recording.
     private func startIdleEngine() throws {
-        stopAudioEngineOnly()
-
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-        try session.setActive(true, options: [])
-
-        let newEngine = AVAudioEngine()
-        let player = makeSilentPlayer(on: newEngine)
-        newEngine.prepare()
-        try newEngine.start()
-        player.play()
-
-        self.engine = newEngine
-        self.playerNode = player
-        self.micAttached = false
-    }
-
-    /// Recording: switch to playAndRecord and attach the mic tap.
-    private func startRecordingEngine() throws {
         stopAudioEngineOnly()
 
         let session = AVAudioSession.sharedInstance()
@@ -339,7 +329,12 @@ final class BackgroundVoiceCoordinator: ObservableObject {
         }
 
         newEngine.prepare()
-        try newEngine.start()
+        do {
+            try newEngine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            throw error
+        }
         player.play()
 
         self.engine = newEngine
@@ -347,10 +342,11 @@ final class BackgroundVoiceCoordinator: ObservableObject {
         self.micAttached = true
     }
 
-    /// Back to idle silent playback after a recording ends (releases the microphone).
+    /// After a recording ends: stay in the warm .playAndRecord keep-alive (no teardown, no category change).
+    /// Only restart the warm engine if it unexpectedly stopped.
     private func returnToIdleIfNeeded() {
         guard isKeepAliveActive else { return }
-        if micAttached || engine?.isRunning != true {
+        if engine?.isRunning != true || !micAttached {
             try? startIdleEngine()
         }
         writeHeartbeat()
@@ -436,16 +432,19 @@ final class BackgroundVoiceCoordinator: ObservableObject {
             return
         }
 
-        // Attach the microphone only now (idle keep-alive does not hold the mic).
-        do {
-            try startRecordingEngine()
-        } catch {
-            lastErrorMessage = "无法启动录音：\(error.localizedDescription)"
-            store.voiceErrorMessage = "无法启动录音，请重试"
-            store.voiceState = "idle"
-            DarwinNotify.post(FriendDarwinNotification.voiceUpdate)
-            try? startIdleEngine()
-            return
+        // Do NOT tear down / restart the engine or change the session category here: in the
+        // background iOS refuses to open the microphone from a .playback session. The warm
+        // .playAndRecord engine with the mic tap is already running; just switch the tap to capture.
+        if engine?.isRunning != true || !micAttached {
+            do {
+                try startIdleEngine()
+            } catch {
+                lastErrorMessage = "无法启动录音：\(error.localizedDescription)"
+                store.voiceErrorMessage = "无法启动录音，请重试"
+                store.voiceState = "idle"
+                DarwinNotify.post(FriendDarwinNotification.voiceUpdate)
+                return
+            }
         }
 
         guard let inputFormat = engine?.inputNode.outputFormat(forBus: 0),
@@ -505,7 +504,7 @@ final class BackgroundVoiceCoordinator: ObservableObject {
         liveAudioLevel = 0
         voiceState = "recording"
         store.livePartialText = ""
-        store.liveAudioLevel = 0
+        store.liveAudioLevel = 0.08
         store.voiceErrorMessage = ""
         store.voiceState = "recording"
         DarwinNotify.post(FriendDarwinNotification.voiceUpdate)

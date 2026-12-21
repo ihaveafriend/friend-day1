@@ -30,6 +30,18 @@ final class KeyboardStateModel: ObservableObject {
     /// Last time the main app answered our ping.
     private var lastPongAt: Date?
     private let pongValidFor: TimeInterval = 15
+    /// Optimistic recording window after tapping the mic: ignore a stale "idle" from the shared
+    /// file until the main app has written "recording" (or the window expires).
+    var pendingStartUntil: Date?
+    private let pendingStartGrace: TimeInterval = 1.5
+
+    func markPendingStart() {
+        pendingStartUntil = Date().addingTimeInterval(pendingStartGrace)
+    }
+
+    func clearPendingStart() {
+        pendingStartUntil = nil
+    }
 
     func notePong() {
         lastPongAt = Date()
@@ -52,6 +64,18 @@ final class KeyboardStateModel: ObservableObject {
         }
 
         let state = store.voiceState
+        if let until = pendingStartUntil {
+            if state == "recording" || state == "processing" || state == "done"
+                || !store.voiceErrorMessage.isEmpty || Date() >= until {
+                pendingStartUntil = nil
+            } else {
+                // Main app hasn't written "recording" yet; keep showing the recording bar.
+                voiceState = "recording"
+                livePartialText = ""
+                if liveAudioLevel <= 0 { liveAudioLevel = 0.08 }
+                return
+            }
+        }
         if state == "done" {
             let resultID = store.voiceResultID
             if !resultID.isEmpty && resultID != store.lastConsumedResultID {
@@ -257,6 +281,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func beginRecording() {
+        stateModel.markPendingStart()
         stateModel.voiceState = "recording"
         stateModel.livePartialText = ""
         stateModel.liveAudioLevel = 0.08
@@ -264,11 +289,13 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func handleStopTap() {
+        stateModel.clearPendingStart()
         stateModel.voiceState = "processing"
         DarwinNotify.post(FriendDarwinNotification.voiceStop)
     }
 
     private func handleCancelTap() {
+        stateModel.clearPendingStart()
         stateModel.voiceState = "idle"
         stateModel.livePartialText = ""
         stateModel.liveAudioLevel = 0

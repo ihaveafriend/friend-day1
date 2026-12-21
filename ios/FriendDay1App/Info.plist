@@ -30,7 +30,7 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>8</string>
+	<string>9</string>
 	<key>FriendDay1APIToken</key>
 	<string>$(FRIEND_DAY1_API_TOKEN)</string>
 	<key>LSRequiresIPhoneOS</key>
