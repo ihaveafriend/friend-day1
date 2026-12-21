@@ -1,6 +1,7 @@
 # Changelog
 
 ## v0.3.0 (2026-12-21)
+- Build 8：修复键盘提示「共享通道不可用」——XcodeGen 在 `entitlements` 只写 `path` 时会把 .entitlements 清空，导致主 App 与键盘签名里缺少 App Group；已在 project.yml 写明 properties，并在归档构建中加入签名后 codesign 校验 App Group 的强制关卡（校验失败则构建失败、不上传）。
 - 键盘原地语音输入 + 边说边出字：主 App 后台音频保活，在任意 App 切出 Friend Day1 键盘直接原地说话，零跳转。
 - 克制紧凑的「上方实时出字 + 左停止/取消 · 细密声波 · 右暖金箭头上屏」录音卡片，主 App 底部速记条同步原地变形、不再弹全屏页。
 - 后端接入 Groq 智能意图识别（`qwen/qwen3.8-27b`）：普通说话自动去口癖补标点上屏；说出「加入任务 / 提醒我 / 帮我记一下」自动入库、零勾选。
