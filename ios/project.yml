@@ -251,7 +251,7 @@ schemes:
       targets:
         FriendDay1App: all
         FriendDay1Tests: [test]
-        VerifyAppGroupEntitlements: [archive]
+        VerifyAppGroupEntitlements: all
     run:
       config: Debug
     test:
