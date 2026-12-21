@@ -201,17 +201,27 @@ targets:
         com.apple.security.application-groups:
           - group.com.friendday1.app
 
-  VerifyAppGroupEntitlements:
-    type: aggregate
+  FriendDay1Tests:
+    type: bundle.unit-test
     platform: iOS
     deploymentTarget: "17.0"
+    sources:
+      - FriendDay1Tests
     dependencies:
       - target: FriendDay1App
+      - target: FriendDay1Shared
     settings:
       base:
-        CODE_SIGNING_ALLOWED: NO
-        CODE_SIGNING_REQUIRED: NO
-    postBuildScripts:
+        PRODUCT_BUNDLE_IDENTIFIER: com.friendday1.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/FriendDay1.app/FriendDay1"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+aggregateTargets:
+  VerifyAppGroupEntitlements:
+    targets:
+      - FriendDay1App
+    buildScripts:
       - name: Verify App Group entitlement in sources
         basedOnDependencyAnalysis: false
         script: |
@@ -234,22 +244,6 @@ targets:
             exit 1
           fi
           "$SRCROOT/../scripts/verify_app_group.sh" app "$APP"
-
-  FriendDay1Tests:
-    type: bundle.unit-test
-    platform: iOS
-    deploymentTarget: "17.0"
-    sources:
-      - FriendDay1Tests
-    dependencies:
-      - target: FriendDay1App
-      - target: FriendDay1Shared
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.friendday1.app.tests
-        GENERATE_INFOPLIST_FILE: YES
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/FriendDay1.app/FriendDay1"
-        BUNDLE_LOADER: "$(TEST_HOST)"
 
 schemes:
   FriendDay1App:
