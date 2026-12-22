@@ -5,7 +5,7 @@ struct AdvisorProfileSheet: View {
     @ObservedObject var profile: AdvisorProfileStore
     var onSaved: (() -> Void)?
 
-    @Environment(.dismiss) private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var nameDraft: String = ""
     @State private var selectedPhotoItem: PhotosPickerItem?
 

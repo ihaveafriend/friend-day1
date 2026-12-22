@@ -7,7 +7,7 @@ struct SettingsSheet: View {
     let activeMission: FocusMission?
     var onRescheduleNudges: () -> Void
 
-    @Environment(.dismiss) private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @AppStorage("themeMode") private var themeModeRaw: String = Day1ThemeMode.system.rawValue
 
     @State private var selectedProvider: AdvisorProviderOption = AppGroupStore.shared.advisorProvider
