@@ -18,10 +18,12 @@ final class FocusViewModel: ObservableObject {
     let store: MissionStore
     let recorder: ForegroundVoiceRecorder
 
-    init(store: MissionStore = MissionStore(), recorder: ForegroundVoiceRecorder = ForegroundVoiceRecorder()) {
-        self.store = store
-        self.recorder = recorder
-        self.selectedMode = store.activeMission == nil ? .evaluate : .coach
+    init(store: MissionStore? = nil, recorder: ForegroundVoiceRecorder? = nil) {
+        let resolvedStore = store ?? MissionStore()
+        let resolvedRecorder = recorder ?? ForegroundVoiceRecorder()
+        self.store = resolvedStore
+        self.recorder = resolvedRecorder
+        self.selectedMode = resolvedStore.activeMission == nil ? .evaluate : .coach
 
         WatchSessionManager.shared.onToggleFirstStepFromWatch = { [weak self] in
             self?.store.toggleFirstStepDone()
