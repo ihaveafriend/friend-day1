@@ -1,24 +1,63 @@
 import FriendDay1Shared
 import SwiftUI
+import UIKit
+
+enum Day1ThemeMode: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
 
 enum MorningGold {
-    static let bgTop = Color(hex: 0x020208)
-    static let bgBottom = Color(hex: 0x010412)
-    static let cardSurface = Color(hex: 0x0B0E1A)
-    static let cardElevated = Color(hex: 0x12172A)
-    static let inputSurface = Color(hex: 0x0E1222)
+    // Adaptive background gradient: warm ivory in light, deep charcoal in dark
+    static let bgTop = Color(lightHex: 0xFAF8F4, darkHex: 0x0D0F14)
+    static let bgBottom = Color(lightHex: 0xF5F2EC, darkHex: 0x12151C)
 
-    static let warmWhite = Color(hex: 0xFEFDFB)
-    static let mutedText = Color(hex: 0xA8A298)
-    static let dimText = Color(hex: 0x6F6A62)
+    // Surfaces
+    static let cardSurface = Color(lightHex: 0xFFFFFF, darkHex: 0x161922)
+    static let cardElevated = Color(lightHex: 0xF3F1EC, darkHex: 0x1E222E)
+    static let inputSurface = Color(lightHex: 0xFFFFFF, darkHex: 0x171A24)
+    static let userBubble = Color(lightHex: 0xEFE9DE, darkHex: 0x23201C)
+    static let topIconBg = Color(lightHex: 0xEFECE6, darkHex: 0x1B1E28)
+    static let hairline = Color(lightHex: 0xE8E3D9, darkHex: 0x262A36)
 
-    static let gold = Color(hex: 0xEDB675)
-    static let amber = Color(hex: 0xA37046)
-    static let bronze = Color(hex: 0x51392D)
+    // Recommended first capsule tint
+    static let recommendBg = Color(lightHex: 0xFAF0DF, darkHex: 0x2B2318)
+    static let recommendBorder = Color(lightHex: 0xE4C796, darkHex: 0x5C4728)
+    static let recommendText = Color(lightHex: 0x7A5318, darkHex: 0xE8C282)
 
-    static let verdictGo = Color(hex: 0x5AD29D)
-    static let verdictAdjust = Color(hex: 0xEDB675)
-    static let verdictDrop = Color(hex: 0xE86A6A)
+    // Text
+    static let warmWhite = Color(lightHex: 0x1C1E24, darkHex: 0xF3F0EA)
+    static let mutedText = Color(lightHex: 0x6E727D, darkHex: 0x8E939E)
+    static let dimText = Color(lightHex: 0x9A9DA6, darkHex: 0x646874)
+
+    // Accents
+    static let gold = Color(lightHex: 0xB8832E, darkHex: 0xE2B46D)
+    static let amber = Color(lightHex: 0xC68E3B, darkHex: 0xB8832E)
+    static let buttonLightGold = Color(lightHex: 0xD9A452, darkHex: 0xE2B46D)
+    static let bronze = Color(lightHex: 0x8F6422, darkHex: 0x51392D)
+
+    static let verdictGo = Color(lightHex: 0x2B9E6D, darkHex: 0x5AD29D)
+    static let verdictAdjust = Color(lightHex: 0xB8832E, darkHex: 0xE2B46D)
+    static let verdictDrop = Color(lightHex: 0xD45252, darkHex: 0xE86A6A)
 
     static var backgroundGradient: LinearGradient {
         LinearGradient(
@@ -30,7 +69,7 @@ enum MorningGold {
 
     static var goldStrokeGradient: LinearGradient {
         LinearGradient(
-            colors: [gold.opacity(0.45), amber.opacity(0.22), bronze.opacity(0.18)],
+            colors: [gold.opacity(0.45), amber.opacity(0.22), bronze.opacity(0.14)],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
@@ -38,7 +77,7 @@ enum MorningGold {
 
     static var goldButtonGradient: LinearGradient {
         LinearGradient(
-            colors: [gold, amber],
+            colors: [buttonLightGold, amber],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
@@ -59,5 +98,15 @@ extension Color {
         let g = Double((hex >> 8) & 0xFF) / 255.0
         let b = Double(hex & 0xFF) / 255.0
         self.init(.sRGB, red: r, green: g, blue: b, opacity: opacity)
+    }
+
+    init(lightHex: UInt32, darkHex: UInt32) {
+        self.init(uiColor: UIColor { traits in
+            let hex = traits.userInterfaceStyle == .dark ? darkHex : lightHex
+            let r = CGFloat((hex >> 16) & 0xFF) / 255.0
+            let g = CGFloat((hex >> 8) & 0xFF) / 255.0
+            let b = CGFloat(hex & 0xFF) / 255.0
+            return UIColor(red: r, green: g, blue: b, alpha: 1.0)
+        })
     }
 }

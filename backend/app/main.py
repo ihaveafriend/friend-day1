@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
-from app.advisor import default_advisor_provider, run_advisor_chat
+from app.advisor import default_advisor_provider, run_advisor_chat, run_advisor_nudges
 from app.asr.router import provider_ready, transcribe_audio
 from app.auth import require_token
 from app.config import get_settings
@@ -14,6 +14,8 @@ from app.models import (
     ASRResponse,
     AdvisorChatRequest,
     AdvisorChatResponse,
+    AdvisorNudgesRequest,
+    AdvisorNudgesResponse,
     HealthResponse,
     Memory,
     MemoryCreate,
@@ -39,8 +41,7 @@ def _now() -> str:
     return datetime.now(SGT).strftime("%Y-%m-%d %H:%M:%S")
 
 
-@app.get("/api/health", response_model=HealthResponse)
-def health() -> HealthResponse:
+def _build_health() -> HealthResponse:
     settings = get_settings()
     source = get_task_source()
     advisor_provider, advisor_ready = default_advisor_provider(settings)
@@ -56,10 +57,30 @@ def health() -> HealthResponse:
     )
 
 
+@app.get("/health", response_model=HealthResponse)
+def health_root() -> HealthResponse:
+    return _build_health()
+
+
+@app.get("/api/health", response_model=HealthResponse)
+def health() -> HealthResponse:
+    return _build_health()
+
+
 @app.post("/api/advisor/chat", response_model=AdvisorChatResponse, dependencies=[Depends(require_token)])
 async def advisor_chat(payload: AdvisorChatRequest) -> AdvisorChatResponse:
     try:
         return await run_advisor_chat(get_settings(), payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/advisor/nudges", response_model=AdvisorNudgesResponse, dependencies=[Depends(require_token)])
+async def advisor_nudges(payload: AdvisorNudgesRequest) -> AdvisorNudgesResponse:
+    try:
+        return await run_advisor_nudges(get_settings(), payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:

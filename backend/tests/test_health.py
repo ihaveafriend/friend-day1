@@ -1,7 +1,8 @@
 def test_health(client):
-    response = client.get("/api/health")
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["status"] == "ok"
-    assert payload["storage"] == "sqlite"
-    assert payload["version"]
+    for path in ("/health", "/api/health"):
+        response = client.get(path)
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["status"] == "ok"
+        assert payload["storage"] == "sqlite"
+        assert payload["version"] == "0.4.1"

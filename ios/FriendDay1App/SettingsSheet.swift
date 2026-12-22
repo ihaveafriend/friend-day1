@@ -2,36 +2,174 @@ import FriendDay1Shared
 import SwiftUI
 
 struct SettingsSheet: View {
-    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var profile: AdvisorProfileStore
+    @ObservedObject var nudgeScheduler: HourlyNudgeScheduler
+    let activeMission: FocusMission?
+    var onRescheduleNudges: () -> Void
+
+    @Environment(.dismiss) private var dismiss
+    @AppStorage("themeMode") private var themeModeRaw: String = Day1ThemeMode.system.rawValue
 
     @State private var selectedProvider: AdvisorProviderOption = AppGroupStore.shared.advisorProvider
     @State private var customApiKey: String = ""
     @State private var customModel: String = AppGroupStore.shared.advisorCustomModel
-    @State private var keySavedHint: String?
+    @State private var showProfileSheet = false
 
-    @State private var healthStatus: String = "检测中..."
+    @State private var healthStatus: String = "检查中…"
     @State private var healthOK = false
-    @State private var testStatus: String?
     @State private var isTesting = false
-
-    private var versionString: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.0"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "10"
-        return "v\(short) (Build \(build))"
-    }
+    @State private var testStatus: String?
+    @State private var nudgeTestFeedback: String?
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                MorningGold.backgroundGradient.ignoresSafeArea()
-
-                ScrollView {
-                    VStack(spacing: 16) {
-                        backendCard
-                        modelCard
-                        aboutCard
+            Form {
+                Section {
+                    Picker("外观主题", selection: $themeModeRaw) {
+                        ForEach(Day1ThemeMode.allCases) { mode in
+                            Text(mode.label).tag(mode.rawValue)
+                        }
                     }
-                    .padding(16)
+                    .pickerStyle(.segmented)
+
+                    Button {
+                        showProfileSheet = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            Group {
+                                if let img = profile.avatarImage {
+                                    Image(uiImage: img)
+                                        .resizable()
+                                        .scaledToFill()
+                                } else {
+                                    Image("BrandLogo")
+                                        .resizable()
+                                        .scaledToFill()
+                                }
+                            }
+                            .frame(width: 34, height: 34)
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(MorningGold.gold.opacity(0.6), lineWidth: 1))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("军师改名与换头像")
+                                    .foregroundStyle(MorningGold.warmWhite)
+                                Text("当前署名：\(profile.displayName)")
+                                    .font(.caption)
+                                    .foregroundStyle(MorningGold.mutedText)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(MorningGold.dimText)
+                        }
+                    }
+                } header: {
+                    Text("外观与军师")
+                }
+
+                Section {
+                    Toggle("整点 AI 轻提醒（本地免联网）", isOn: $nudgeScheduler.isEnabled)
+                        .tint(MorningGold.gold)
+                        .onChange(of: nudgeScheduler.isEnabled) { _, _ in
+                            onRescheduleNudges()
+                        }
+
+                    HStack {
+                        Text("排程状态")
+                        Spacer()
+                        Text(
+                            nudgeScheduler.scheduledCount > 0
+                                ? "已排程 \(nudgeScheduler.scheduledCount) 条 · 下次 \(nudgeScheduler.formattedNextFire)"
+                                : (activeMission == nil ? "锁定主线后自动开启" : "暂无排程")
+                        )
+                        .font(.caption)
+                        .foregroundStyle(MorningGold.mutedText)
+                    }
+
+                    Button {
+                        Task {
+                            nudgeTestFeedback = await nudgeScheduler.scheduleTestNudgeIn10Seconds(
+                                mission: activeMission,
+                                advisorName: profile.displayName
+                            )
+                        }
+                    } label: {
+                        Label("10 秒后测试一条提醒", systemImage: "bell.badge")
+                            .foregroundStyle(MorningGold.gold)
+                    }
+
+                    if let nudgeTestFeedback {
+                        Text(nudgeTestFeedback)
+                            .font(.caption)
+                            .foregroundStyle(MorningGold.mutedText)
+                    }
+                } header: {
+                    Text("整点提醒")
+                } footer: {
+                    Text("按手机本地时间在白天 08:00–22:00 整点离线触发，每小时话术各不相同，夜间自动静音。")
+                }
+
+                Section {
+                    Picker("军师引擎", selection: $selectedProvider) {
+                        ForEach(AdvisorProviderOption.allCases) { option in
+                            Text(option.displayName).tag(option)
+                        }
+                    }
+                    .onChange(of: selectedProvider) { _, newValue in
+                        loadKeyFor(newValue)
+                    }
+
+                    if selectedProvider != .builtin {
+                        SecureField("填入你的 \(selectedProvider.displayName) API Key", text: $customApiKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+
+                        TextField(
+                            "自定义模型名（可选，默认 \(selectedProvider.defaultModelPlaceholder)）",
+                            text: $customModel
+                        )
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    }
+                } header: {
+                    Text("AI 军师引擎（BYOK）")
+                } footer: {
+                    Text("默认零配置即用云端军师。若需识图，填入你自己的 Gemini / OpenAI / Claude Key 即可，Key 仅保存在本机 Keychain。")
+                }
+
+                Section {
+                    HStack {
+                        Circle()
+                            .fill(healthOK ? MorningGold.verdictGo : MorningGold.verdictDrop)
+                            .frame(width: 8, height: 8)
+                        Text(healthStatus)
+                            .font(.footnote)
+                            .foregroundStyle(MorningGold.mutedText)
+                    }
+
+                    Button {
+                        saveSelection()
+                        Task { await runConnectivityTest() }
+                    } label: {
+                        HStack {
+                            Text(isTesting ? "正在测试连接…" : "测试当前军师连通性")
+                                .foregroundStyle(MorningGold.gold)
+                            Spacer()
+                            if isTesting {
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(isTesting)
+
+                    if let testStatus {
+                        Text(testStatus)
+                            .font(.footnote)
+                            .foregroundStyle(MorningGold.warmWhite)
+                    }
+                } header: {
+                    Text("云端服务状态")
                 }
             }
             .navigationTitle("设置")
@@ -45,203 +183,24 @@ struct SettingsSheet: View {
                     .foregroundStyle(MorningGold.gold)
                 }
             }
-            .onAppear {
-                loadKeyForSelectedProvider()
-                Task { await refreshHealth() }
-            }
-            .onChange(of: selectedProvider) { _, newValue in
-                AppGroupStore.shared.advisorProvider = newValue
-                loadKeyForSelectedProvider()
-                keySavedHint = nil
-                testStatus = nil
-            }
-        }
-        .preferredColorScheme(.dark)
-    }
-
-    private var backendCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("云端军师与语音服务")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(MorningGold.gold)
-                Spacer()
-                Circle()
-                    .fill(healthOK ? MorningGold.verdictGo : MorningGold.verdictDrop)
-                    .frame(width: 8, height: 8)
-            }
-
-            Text(AppGroupStore.shared.backendURL)
-                .font(.system(size: 13, design: .monospaced))
-                .foregroundStyle(MorningGold.warmWhite)
-
-            Text(healthStatus)
-                .font(.system(size: 12))
-                .foregroundStyle(MorningGold.mutedText)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(MorningGold.cardSurface)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(MorningGold.gold.opacity(0.22), lineWidth: 0.8)
-        )
-    }
-
-    private var modelCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("军师模型引擎")
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(MorningGold.gold)
-
-            Picker("模型引擎", selection: $selectedProvider) {
-                ForEach(AdvisorProviderOption.allCases) { option in
-                    Text(option.displayName).tag(option)
+            .sheet(isPresented: $showProfileSheet) {
+                AdvisorProfileSheet(profile: profile) {
+                    onRescheduleNudges()
                 }
             }
-            .pickerStyle(.menu)
-            .tint(MorningGold.warmWhite)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(MorningGold.cardElevated)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-
-            if selectedProvider == .builtin {
-                Text("零配置开箱即用，默认使用内置 Groq 军师；如需发图识别或更强推理，可切到 Gemini / DeepSeek / OpenAI / Claude 填入自己的 API Key。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(MorningGold.mutedText)
-            } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("API Key（仅保存在本机 Keychain，云端绝不落盘）")
-                        .font(.system(size: 11))
-                        .foregroundStyle(MorningGold.mutedText)
-
-                    SecureField("粘贴你的 \(selectedProvider.rawValue.uppercased()) API Key", text: $customApiKey)
-                        .font(.system(size: 14, design: .monospaced))
-                        .foregroundStyle(MorningGold.warmWhite)
-                        .padding(10)
-                        .background(MorningGold.cardElevated)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-
-                    TextField("可选模型名（留空默认 \(selectedProvider.defaultModelPlaceholder)）", text: $customModel)
-                        .font(.system(size: 13, design: .monospaced))
-                        .foregroundStyle(MorningGold.warmWhite)
-                        .padding(10)
-                        .background(MorningGold.cardElevated)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-
-                    HStack(spacing: 10) {
-                        Button {
-                            saveSelection()
-                            keySavedHint = "已安全存入本机 Keychain"
-                        } label: {
-                            Text("保存 Key")
-                                .font(.system(size: 13, weight: .bold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 9)
-                                .background(MorningGold.goldButtonGradient)
-                                .foregroundStyle(Color.black)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            KeychainStore.delete(account: selectedProvider.rawValue)
-                            customApiKey = ""
-                            keySavedHint = "已清除本机 Key"
-                        } label: {
-                            Text("清除")
-                                .font(.system(size: 13, weight: .medium))
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 9)
-                                .background(MorningGold.cardElevated)
-                                .foregroundStyle(MorningGold.verdictDrop)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    if let hint = keySavedHint {
-                        Text(hint)
-                            .font(.system(size: 12))
-                            .foregroundStyle(MorningGold.verdictGo)
-                    }
-                }
-            }
-
-            Button {
-                saveSelection()
-                Task { await runConnectivityTest() }
-            } label: {
-                HStack(spacing: 6) {
-                    if isTesting {
-                        ProgressView()
-                            .tint(MorningGold.gold)
-                            .scaleEffect(0.8)
-                    } else {
-                        Image(systemName: "bolt.horizontal.circle")
-                    }
-                    Text(isTesting ? "正在测试连通性..." : "一键测试军师连通性")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(MorningGold.gold.opacity(0.14))
-                .foregroundStyle(MorningGold.gold)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(MorningGold.gold.opacity(0.32), lineWidth: 0.8)
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(isTesting)
-
-            if let testStatus {
-                Text(testStatus)
-                    .font(.system(size: 12))
-                    .foregroundStyle(testStatus.hasPrefix("✅") ? MorningGold.verdictGo : MorningGold.verdictDrop)
+            .task {
+                loadKeyFor(selectedProvider)
+                await nudgeScheduler.syncPendingStatus()
+                await refreshHealth()
             }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(MorningGold.cardSurface)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(MorningGold.gold.opacity(0.22), lineWidth: 0.8)
-        )
     }
 
-    private var aboutCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("关于 Friend Day1")
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(MorningGold.gold)
-            Text("版本：\(versionString)")
-                .font(.system(size: 13, design: .monospaced))
-                .foregroundStyle(MorningGold.warmWhite)
-            Text("纯本地数据存储，无系统键盘扩展、无后台音频保活，仅在前台主动录音时使用麦克风。")
-                .font(.system(size: 12))
-                .foregroundStyle(MorningGold.mutedText)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(MorningGold.cardSurface)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(MorningGold.gold.opacity(0.22), lineWidth: 0.8)
-        )
-    }
-
-    private func loadKeyForSelectedProvider() {
-        if selectedProvider == .builtin {
+    private func loadKeyFor(_ provider: AdvisorProviderOption) {
+        if provider == .builtin {
             customApiKey = ""
         } else {
-            customApiKey = KeychainStore.load(account: selectedProvider.rawValue)
+            customApiKey = KeychainStore.load(account: provider.rawValue)
         }
     }
 
@@ -277,6 +236,7 @@ struct SettingsSheet: View {
         let payload = AdvisorChatPayload(
             mode: .coach,
             message: "连通性测试，请用一句话回复已就绪。",
+            advisorName: profile.displayName,
             customProvider: customProvider,
             customApiKey: (customKey?.isEmpty == false) ? customKey : nil,
             customModel: model

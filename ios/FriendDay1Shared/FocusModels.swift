@@ -70,6 +70,65 @@ public enum AdvisorProviderOption: String, Codable, CaseIterable, Identifiable, 
     }
 }
 
+public struct QuickOptionItem: Identifiable, Codable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let prompt: String
+    public let kind: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case label
+        case prompt
+        case kind
+    }
+
+    public init(
+        id: String = UUID().uuidString,
+        label: String,
+        prompt: String,
+        kind: String = "angle"
+    ) {
+        self.id = id
+        self.label = label
+        self.prompt = prompt
+        self.kind = kind
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? container.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        self.label = try container.decode(String.self, forKey: .label)
+        self.prompt = (try? container.decode(String.self, forKey: .prompt)) ?? self.label
+        self.kind = (try? container.decode(String.self, forKey: .kind)) ?? "angle"
+    }
+}
+
+public struct SuggestedMissionItem: Codable, Equatable, Sendable {
+    public let title: String
+    public let firstStep: String
+    public let summary: String
+
+    enum CodingKeys: String, CodingKey {
+        case title
+        case firstStep = "first_step"
+        case summary
+    }
+
+    public init(title: String, firstStep: String, summary: String = "") {
+        self.title = title
+        self.firstStep = firstStep
+        self.summary = summary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.title = try container.decode(String.self, forKey: .title)
+        self.firstStep = try container.decode(String.self, forKey: .firstStep)
+        self.summary = (try? container.decode(String.self, forKey: .summary)) ?? ""
+    }
+}
+
 public struct AdvisorEvaluationResult: Codable, Equatable, Sendable {
     public let verdict: AdvisorVerdict
     public let verdictLabel: String
@@ -116,6 +175,11 @@ public struct AdvisorMessage: Identifiable, Codable, Equatable, Sendable {
     public let imageFilename: String?
     public let evaluation: AdvisorEvaluationResult?
     public let nextStep: String?
+    public let cardPrompt: String?
+    public let quickOptions: [QuickOptionItem]?
+    public let suggestedFirstStep: String?
+    public let suggestedMission: SuggestedMissionItem?
+    public let isNudge: Bool?
     public let provider: String?
     public let model: String?
     public let visionNotice: String?
@@ -124,11 +188,16 @@ public struct AdvisorMessage: Identifiable, Codable, Equatable, Sendable {
     public init(
         id: String = UUID().uuidString,
         role: String,
-        mode: AdvisorMode,
+        mode: AdvisorMode = .coach,
         text: String,
         imageFilename: String? = nil,
         evaluation: AdvisorEvaluationResult? = nil,
         nextStep: String? = nil,
+        cardPrompt: String? = nil,
+        quickOptions: [QuickOptionItem]? = nil,
+        suggestedFirstStep: String? = nil,
+        suggestedMission: SuggestedMissionItem? = nil,
+        isNudge: Bool? = nil,
         provider: String? = nil,
         model: String? = nil,
         visionNotice: String? = nil,
@@ -141,6 +210,11 @@ public struct AdvisorMessage: Identifiable, Codable, Equatable, Sendable {
         self.imageFilename = imageFilename
         self.evaluation = evaluation
         self.nextStep = nextStep
+        self.cardPrompt = cardPrompt
+        self.quickOptions = quickOptions
+        self.suggestedFirstStep = suggestedFirstStep
+        self.suggestedMission = suggestedMission
+        self.isNudge = isNudge
         self.provider = provider
         self.model = model
         self.visionNotice = visionNotice
@@ -197,8 +271,8 @@ public struct FocusMission: Identifiable, Codable, Equatable, Sendable {
 
     public var shortTitle: String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > 16 else { return trimmed }
-        return String(trimmed.prefix(15)) + "…"
+        guard trimmed.count > 14 else { return trimmed }
+        return String(trimmed.prefix(13)) + "…"
     }
 }
 
@@ -269,6 +343,8 @@ public struct AdvisorChatPayload: Encodable, Sendable {
     public let imageBase64: String?
     public let imageMimeType: String
     public let currentMission: AdvisorMissionContextDTO?
+    public let activeMission: AdvisorMissionContextDTO?
+    public let advisorName: String?
     public let history: [AdvisorHistoryItemDTO]
     public let customProvider: String?
     public let customApiKey: String?
@@ -280,6 +356,8 @@ public struct AdvisorChatPayload: Encodable, Sendable {
         case imageBase64 = "image_base64"
         case imageMimeType = "image_mime_type"
         case currentMission = "current_mission"
+        case activeMission = "active_mission"
+        case advisorName = "advisor_name"
         case history
         case customProvider = "custom_provider"
         case customApiKey = "custom_api_key"
@@ -292,16 +370,20 @@ public struct AdvisorChatPayload: Encodable, Sendable {
         imageBase64: String? = nil,
         imageMimeType: String = "image/jpeg",
         currentMission: FocusMission? = nil,
+        advisorName: String? = nil,
         history: [AdvisorHistoryItemDTO] = [],
         customProvider: String? = nil,
         customApiKey: String? = nil,
         customModel: String? = nil
     ) {
+        let dto = currentMission.map(AdvisorMissionContextDTO.init)
         self.mode = mode.rawValue
         self.message = message
         self.imageBase64 = imageBase64
         self.imageMimeType = imageMimeType
-        self.currentMission = currentMission.map(AdvisorMissionContextDTO.init)
+        self.currentMission = dto
+        self.activeMission = dto
+        self.advisorName = advisorName
         self.history = history
         self.customProvider = customProvider
         self.customApiKey = customApiKey
@@ -314,6 +396,10 @@ public struct AdvisorChatResult: Decodable, Sendable {
     public let provider: String
     public let model: String
     public let reply: String
+    public let cardPrompt: String?
+    public let quickOptions: [QuickOptionItem]?
+    public let suggestedFirstStep: String?
+    public let suggestedMission: SuggestedMissionItem?
     public let evaluation: AdvisorEvaluationResult?
     public let nextStep: String?
     public let visionSupported: Bool
@@ -324,11 +410,73 @@ public struct AdvisorChatResult: Decodable, Sendable {
         case provider
         case model
         case reply
+        case cardPrompt = "card_prompt"
+        case quickOptions = "quick_options"
+        case suggestedFirstStep = "suggested_first_step"
+        case suggestedMission = "suggested_mission"
         case evaluation
         case nextStep = "next_step"
         case visionSupported = "vision_supported"
         case visionNotice = "vision_notice"
     }
+}
+
+public struct AdvisorNudgesPayload: Encodable, Sendable {
+    public let missionTitle: String
+    public let firstStep: String
+    public let recentContext: String
+    public let advisorName: String
+    public let count: Int
+    public let customProvider: String?
+    public let customApiKey: String?
+    public let customModel: String?
+
+    enum CodingKeys: String, CodingKey {
+        case missionTitle = "mission_title"
+        case firstStep = "first_step"
+        case recentContext = "recent_context"
+        case advisorName = "advisor_name"
+        case count
+        case customProvider = "custom_provider"
+        case customApiKey = "custom_api_key"
+        case customModel = "custom_model"
+    }
+
+    public init(
+        missionTitle: String,
+        firstStep: String,
+        recentContext: String = "",
+        advisorName: String = "军师",
+        count: Int = 10,
+        customProvider: String? = nil,
+        customApiKey: String? = nil,
+        customModel: String? = nil
+    ) {
+        self.missionTitle = missionTitle
+        self.firstStep = firstStep
+        self.recentContext = recentContext
+        self.advisorName = advisorName
+        self.count = count
+        self.customProvider = customProvider
+        self.customApiKey = customApiKey
+        self.customModel = customModel
+    }
+}
+
+public struct AdvisorNudgeItem: Codable, Equatable, Sendable {
+    public let title: String
+    public let body: String
+
+    public init(title: String, body: String) {
+        self.title = title
+        self.body = body
+    }
+}
+
+public struct AdvisorNudgesResult: Decodable, Sendable {
+    public let provider: String
+    public let model: String
+    public let nudges: [AdvisorNudgeItem]
 }
 
 public struct BackendHealth: Decodable, Sendable {

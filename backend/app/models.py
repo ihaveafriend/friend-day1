@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -193,16 +193,36 @@ class AdvisorHistoryItem(BaseModel):
     content: str
 
 
+class QuickOption(BaseModel):
+    label: str
+    prompt: str
+    kind: Literal["angle", "step", "digest", "lock"] = "angle"
+
+
+class SuggestedMission(BaseModel):
+    title: str
+    first_step: str
+    summary: str = ""
+
+
 class AdvisorChatRequest(BaseModel):
     mode: Literal["evaluate", "coach"] = "evaluate"
     message: str = ""
     image_base64: Optional[str] = None
     image_mime_type: str = "image/jpeg"
     current_mission: Optional[AdvisorMissionContext] = None
+    active_mission: Optional[AdvisorMissionContext] = None
+    advisor_name: Optional[str] = None
     history: list[AdvisorHistoryItem] = Field(default_factory=list)
     custom_provider: Optional[str] = None
     custom_api_key: Optional[str] = None
     custom_model: Optional[str] = None
+
+    def resolved_mission(self) -> Optional[AdvisorMissionContext]:
+        mission = self.active_mission or self.current_mission
+        if mission and (mission.title.strip() or mission.first_step.strip()):
+            return mission
+        return None
 
 
 class AdvisorEvaluation(BaseModel):
@@ -220,6 +240,11 @@ class AdvisorChatResponse(BaseModel):
     provider: str
     model: str
     reply: str
+    card_prompt: str = "想先聊哪一块？"
+    quick_options: list[QuickOption] = Field(default_factory=list)
+    suggested_first_step: Optional[str] = None
+    suggested_mission: Optional[SuggestedMission] = None
+    # Backward-compatible v0.4.0 fields
     evaluation: Optional[AdvisorEvaluation] = None
     verdict: Optional[str] = None
     verdict_label: Optional[str] = None
@@ -231,6 +256,29 @@ class AdvisorChatResponse(BaseModel):
     next_step: Optional[str] = None
     vision_supported: bool = False
     vision_notice: Optional[str] = None
+
+
+class AdvisorNudgesRequest(BaseModel):
+    mission_title: str
+    first_step: str = ""
+    recent_context: str = ""
+    advisor_name: str = "军师"
+    count: int = Field(default=10, ge=1, le=16)
+    byok: Optional[dict[str, Any]] = None
+    custom_provider: Optional[str] = None
+    custom_api_key: Optional[str] = None
+    custom_model: Optional[str] = None
+
+
+class AdvisorNudgeItem(BaseModel):
+    title: str
+    body: str
+
+
+class AdvisorNudgesResponse(BaseModel):
+    provider: str
+    model: str
+    nudges: list[AdvisorNudgeItem]
 
 
 class HealthResponse(BaseModel):

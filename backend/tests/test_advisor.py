@@ -1,160 +1,166 @@
-import json
-from unittest.mock import AsyncMock, patch
+from __future__ import annotations
 
+import json
 from app import advisor
 
 
-def test_advisor_evaluate_structured_json(client, monkeypatch):
-    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_key")
-    from app.config import get_settings
-    get_settings.cache_clear()
+def test_advisor_chat_structured_with_quick_options(client, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
 
-    fake_json = json.dumps(
-        {
-            "verdict": "adjust",
-            "verdict_label": "建议调整",
-            "summary": "方向对但盘子太大，先砍到单一场景。",
-            "fatal_flaw": "同时做五个功能，一人团队根本推不动获客。",
-            "how_to_fix": "只保留核心单点功能，48小时内拉 5 个种子用户试用。",
-            "suggested_title": "单点 MVP 48小时验证",
-            "first_step": "今天写完 1 页落地页并私信 5 个潜在用户。",
-            "reply": "想法本身有需求，但你摊子铺太大了。先砍掉四个次要功能，今天直接做单点验证。",
-        },
-        ensure_ascii=False,
-    )
-
-    with patch.object(advisor, "_call_openai_compatible", new=AsyncMock(return_value=fake_json)):
-        resp = client.post(
-            "/api/advisor/chat",
-            json={
-                "mode": "evaluate",
-                "message": "我想做一个集笔记、日历、社交、播客于一体的超级 App",
-            },
+    async def fake_invoke(**kwargs):
+        return (
+            json.dumps(
+                {
+                    "reply": "听着挺酷，但现在有点太泛了。咱先切一个小口子试试？",
+                    "card_prompt": "想先切哪个方向？",
+                    "quick_options": [
+                        {"label": "客服多 Agent 协作", "prompt": "先聊聊客服多 Agent 协作", "kind": "angle"},
+                        {"label": "学生作业辅导", "prompt": "先聊聊学生作业辅导", "kind": "angle"},
+                        {"label": "我暂时还没新想法", "prompt": "我暂时还没新想法", "kind": "digest"},
+                    ],
+                    "suggested_first_step": "挑 1 个细分场景写 3 句卖点",
+                    "suggested_mission": {
+                        "title": "细分场景 AI 协作工具",
+                        "first_step": "挑 1 个细分场景写 3 句卖点",
+                        "summary": "先切单一付费场景做最小验证",
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            "openai/gpt-oss-120b",
         )
+
+    monkeypatch.setattr(advisor, "_invoke_provider", fake_invoke)
+
+    resp = client.post(
+        "/api/advisor/chat",
+        json={"mode": "evaluate", "message": "我想做一个 agent 聊天室"},
+    )
     assert resp.status_code == 200
     data = resp.json()
     assert data["provider"] == "groq"
-    assert data["verdict"] == "adjust"
-    assert data["verdict_label"] == "建议调整"
-    assert data["evaluation"]["suggested_title"] == "单点 MVP 48小时验证"
-    assert data["first_step"] == "今天写完 1 页落地页并私信 5 个潜在用户。"
-    assert data["vision_supported"] is False
-    assert data["vision_notice"] is None
+    assert data["reply"]
+    assert data["card_prompt"] == "想先切哪个方向？"
+    assert 2 <= len(data["quick_options"]) <= 3
+    assert all("暂时还没新想法" not in opt["label"] for opt in data["quick_options"])
+    assert data["suggested_mission"]["title"] == "细分场景 AI 协作工具"
+    assert data["suggested_first_step"] == "挑 1 个细分场景写 3 句卖点"
 
 
-def test_advisor_evaluate_vision_notice_on_groq(client, monkeypatch):
-    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_key")
-    from app.config import get_settings
-    get_settings.cache_clear()
+def test_advisor_chat_markdown_fence_and_active_mission_pullback(client, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
 
-    fake_json = json.dumps(
-        {
-            "verdict": "go",
-            "verdict_label": "靠谱",
-            "summary": "切口够小，可以直接干。",
-            "fatal_flaw": "冷启动流量需要靠自己内容带。",
-            "how_to_fix": "边做边在 X 公开构建。",
-            "suggested_title": "独立单线程军师 App",
-            "first_step": "今天发第一版内测包给 3 个朋友试。",
-            "reply": "这个切口很清晰，直接开干。",
-        },
-        ensure_ascii=False,
-    )
-
-    with patch.object(advisor, "_call_openai_compatible", new=AsyncMock(return_value=fake_json)):
-        resp = client.post(
-            "/api/advisor/chat",
-            json={
-                "mode": "evaluate",
-                "message": "帮我看看这个界面想法",
-                "image_base64": "aGVsbG8=",
-            },
-        )
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["vision_supported"] is False
-    assert "Groq" in (data["vision_notice"] or "")
-    assert "Groq" in data["reply"]
-
-
-def test_advisor_coach_with_custom_gemini_and_fallback(client, monkeypatch):
-    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_key")
-    from app.config import get_settings
-    get_settings.cache_clear()
-
-    fake_coach = json.dumps(
-        {
-            "reply": "别纠结完美 UI，先把核心录音转写跑通发包。",
-            "next_step": "今天 18:00 前把 v0.4 传上 TestFlight",
-        },
-        ensure_ascii=False,
-    )
-
-    with patch.object(advisor, "_call_gemini", new=AsyncMock(return_value=fake_coach)) as mock_gemini:
-        resp = client.post(
-            "/api/advisor/chat",
-            json={
-                "mode": "coach",
-                "message": "我现在卡在配色微调",
-                "image_base64": "aGVsbG8=",
-                "current_mission": {
-                    "title": "Friend Day1 v0.4 上线",
-                    "first_step": "完成核心界面",
+    async def fake_invoke(**kwargs):
+        fenced = (
+            "```json\n"
+            + json.dumps(
+                {
+                    "reply": "新点子先记着不丢，咱先把眼前那一步干完再看新的？",
+                    "card_prompt": "下一步先动哪一块？",
+                    "quick_options": [
+                        {"label": "先把今天这步做完", "prompt": "好，我先把今天这步干完", "kind": "step"},
+                        {"label": "把这步拆成5分钟", "prompt": "帮我拆成5分钟能干完的小步", "kind": "step"},
+                    ],
+                    "suggested_first_step": "写出 3 句客服场景卖点",
+                    "suggested_mission": {
+                        "title": "AI 写小说",
+                        "first_step": "随便写写",
+                        "summary": "不应替换",
+                    },
                 },
-                "custom_provider": "gemini",
-                "custom_api_key": "fake_user_gemini_key",
+                ensure_ascii=False,
+            )
+            + "\n```"
+        )
+        return fenced, "openai/gpt-oss-120b"
+
+    monkeypatch.setattr(advisor, "_invoke_provider", fake_invoke)
+
+    resp = client.post(
+        "/api/advisor/chat",
+        json={
+            "mode": "coach",
+            "message": "我想换个新坑，做个 AI 写小说的",
+            "active_mission": {
+                "title": "细分场景 AI 协作工具",
+                "first_step": "挑 1 个细分场景写 3 句卖点",
             },
-        )
-    assert resp.status_code == 200
-    assert mock_gemini.await_count == 1
-    data = resp.json()
-    assert data["provider"] == "gemini"
-    assert data["vision_supported"] is True
-    assert data["vision_notice"] is None
-    assert data["next_step"] == "今天 18:00 前把 v0.4 传上 TestFlight"
-
-
-def test_advisor_groq_model_fallback(client, monkeypatch):
-    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_key")
-    from app.config import get_settings
-    get_settings.cache_clear()
-
-    calls = []
-
-    async def fake_call(endpoint, api_key, model, system_prompt, req, include_image, force_json=True):
-        calls.append(model)
-        if len(calls) == 1:
-            raise RuntimeError("primary overloaded")
-        return json.dumps({"reply": "已自动降级到备用模型继续推进。", "next_step": ""}, ensure_ascii=False)
-
-    with patch.object(advisor, "_call_openai_compatible", new=fake_call):
-        resp = client.post(
-            "/api/advisor/chat",
-            json={"mode": "coach", "message": "继续推进"},
-        )
-    assert resp.status_code == 200
-    assert len(calls) == 2
-    assert calls[0] == "openai/gpt-oss-120b"
-    assert calls[1] == "qwen/qwen3.8-27b"
-    assert resp.json()["model"] == "qwen/qwen3.8-27b"
-
-
-def test_advisor_empty_message_rejected(client):
-    resp = client.post("/api/advisor/chat", json={"mode": "evaluate", "message": "   "})
-    assert resp.status_code == 400
-
-
-def test_advisor_plain_text_fallback(client, monkeypatch):
-    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_key")
-    from app.config import get_settings
-    get_settings.cache_clear()
-
-    with patch.object(advisor, "_call_openai_compatible", new=AsyncMock(return_value="别做大而全，先验证核心付费点。")):
-        resp = client.post(
-            "/api/advisor/chat",
-            json={"mode": "evaluate", "message": "做一个全能效率工具"},
-        )
+        },
+    )
     assert resp.status_code == 200
     data = resp.json()
-    assert data["verdict"] == "adjust"
-    assert "验证核心付费点" in data["reply"]
+    assert data["suggested_mission"] is None
+    assert 2 <= len(data["quick_options"]) <= 3
+    assert "新点子" in data["reply"]
+
+
+def test_advisor_chat_plain_text_fallback_and_digest(client, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
+
+    async def fake_invoke(**kwargs):
+        return "没事，先歇两分钟喝口水，咱不着急。", "qwen/qwen3.8-27b"
+
+    monkeypatch.setattr(advisor, "_invoke_provider", fake_invoke)
+
+    resp = client.post(
+        "/api/advisor/chat",
+        json={"mode": "evaluate", "message": "我暂时还没新想法"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["reply"]
+    assert data["card_prompt"]
+    assert 2 <= len(data["quick_options"]) <= 3
+
+
+def test_advisor_nudges_structured_and_fallback(client, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
+
+    async def fake_invoke(**kwargs):
+        return (
+            json.dumps(
+                {
+                    "nudges": [
+                        {"title": f"整点敲门{i}", "body": f"第{i}小时轻提醒：先把卖点草稿写出来，不求完美。"}
+                        for i in range(1, 11)
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            "openai/gpt-oss-120b",
+        )
+
+    monkeypatch.setattr(advisor, "_invoke_provider", fake_invoke)
+
+    resp = client.post(
+        "/api/advisor/nudges",
+        json={
+            "mission_title": "细分场景 AI 协作工具",
+            "first_step": "挑 1 个细分场景写 3 句卖点",
+            "advisor_name": "老陈军师",
+            "count": 10,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data["nudges"]) == 10
+    assert len({n["body"] for n in data["nudges"]}) == 10
+
+    # Fallback when provider raises
+    async def broken_invoke(**kwargs):
+        raise RuntimeError("upstream timeout")
+
+    monkeypatch.setattr(advisor, "_invoke_provider", broken_invoke)
+    resp2 = client.post(
+        "/api/advisor/nudges",
+        json={
+            "mission_title": "细分场景 AI 协作工具",
+            "first_step": "挑 1 个细分场景写 3 句卖点",
+            "count": 10,
+        },
+    )
+    assert resp2.status_code == 200
+    data2 = resp2.json()
+    assert data2["provider"] == "local-fallback"
+    assert len(data2["nudges"]) >= 8
+    assert len({n["body"] for n in data2["nudges"]}) >= 8

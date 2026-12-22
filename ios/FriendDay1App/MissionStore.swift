@@ -86,6 +86,20 @@ final class MissionStore: ObservableObject {
         syncWatch()
     }
 
+
+    func lockNewMission(from suggested: SuggestedMissionItem, archiveOldAs status: MissionStatus = .abandoned, oldReviewNote: String = "切换至新主线") {
+        let eval = AdvisorEvaluationResult(
+            verdict: .go,
+            verdictLabel: "靠谱",
+            summary: suggested.summary.isEmpty ? "方向清晰，先把今天第一步落地。" : suggested.summary,
+            fatalFlaw: "",
+            howToFix: "",
+            suggestedTitle: suggested.title,
+            firstStep: suggested.firstStep
+        )
+        lockNewMission(from: eval, archiveOldAs: status, oldReviewNote: oldReviewNote)
+    }
+
     func toggleFirstStepDone() {
         guard var active = activeMission else { return }
         active.firstStepDone.toggle()

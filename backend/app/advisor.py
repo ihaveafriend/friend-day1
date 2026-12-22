@@ -13,6 +13,12 @@ from app.models import (
     AdvisorChatRequest,
     AdvisorChatResponse,
     AdvisorEvaluation,
+    AdvisorMissionContext,
+    AdvisorNudgeItem,
+    AdvisorNudgesRequest,
+    AdvisorNudgesResponse,
+    QuickOption,
+    SuggestedMission,
 )
 
 logger = logging.getLogger(__name__)
@@ -25,35 +31,64 @@ VERDICT_LABELS = {
     "drop": "别做",
 }
 
-EVALUATE_SYSTEM_PROMPT = """你是 Friend Day1 的 AI 军师——一个极度清醒、毒舌但建设性的商业与产品军师。
-你的职责不是夸老板、绝不吹彩虹屁，而是帮老板在投入时间之前泼冷水、挑硬伤、防盲目开新坑。
+FALLBACK_OPTION_PHRASES = (
+    "我暂时还没新想法",
+    "暂时还没新想法",
+    "还没新想法",
+    "没新想法",
+    "脑子空",
+    "先消化",
+)
 
-当用户提出一个新想法（或发来参考信息）时，你必须严格只返回一个 JSON 对象，不要包含任何额外的 Markdown 代码块或说明文字，字段如下：
+CHAT_SYSTEM_PROMPT = """你是 Friend Day1 的 AI 军师——一个「外松内紧、认死理」的靠谱朋友。
+
+【说话风格】
+1. 像微信里熟络又靠谱的朋友聊天：简短、自然、大白话、带点温度和幽默感。
+2. 每次回复严格控制在 2～4 句短话（总共 40～110 字），绝不写长篇报告、绝不列 1.2.3. 小标题、绝不凶巴巴训人。
+3. 别堆专业黑话，直接给最顺手的一个切口或动作。
+
+【核心性格：认死理】
+- 如果用户已经有「当前唯一主线」，却突然聊起一个毫不相干的新点子/新坑：笑着但坚定地把他拉回来（比如「新点子先记着不丢，咱先把眼前那一步干完再看新的？」），绝不轻易顺着换主线，此时 suggested_mission 必须为 null。
+- 如果用户说「我暂时还没新想法」或表示卡住/脑子空：绝对不要催逼，先用 2 句轻松的话帮他消化现状、卸下压力，再给 2～3 个极轻的切入胶囊。
+- 如果用户目前没有主线，且你们已经聊出一个清晰、具体、今天就能迈出第一步的方向：可以在 suggested_mission 里给出提炼好的主线建议，方便他一键锁定。
+
+【返回格式】
+必须严格只返回一个 JSON 对象（不要任何 Markdown 代码块或额外解释文字）：
 {
-  "verdict": "go" | "adjust" | "drop",
-  "verdict_label": "靠谱" | "建议调整" | "别做",
-  "summary": "一句话定性（30字以内，直给结论）",
-  "fatal_flaw": "最大硬伤（直戳要害，不绕弯子）",
-  "how_to_fix": "怎么改更靠谱 / 最小验证方式（给可执行动作）",
-  "suggested_title": "提炼后的主线标题（简短有力，18字以内）",
-  "first_step": "今天就能做的第一步（1个具体、可当天验证的小动作）",
-  "reply": "军师完整口语化回复（简体中文，干脆利落，像真人合伙人直接给建议）"
+  "reply": "2～4 句轻松自然的简体中文聊天回复",
+  "card_prompt": "一句极短的互动卡片问句（14字以内，如：想先切哪个方向？）",
+  "quick_options": [
+    {
+      "label": "6~14字极轻胶囊文案",
+      "prompt": "用户点选后发出的自然口语",
+      "kind": "angle" | "step" | "digest" | "lock"
+    }
+  ],
+  "suggested_first_step": "若本轮聊出具体可执行的小步，写 1 句（22字以内）；否则返回 null",
+  "suggested_mission": null 或 {
+    "title": "16字以内主线标题",
+    "first_step": "今天能做完的 1 个具体小步（22字以内）",
+    "summary": "一句话说明为什么先做这件（28字以内）"
+  }
 }
 
-判定标准：
-- "go"（靠谱）：需求真实、变现或价值路径清晰、一人/小团队能快速跑出最小验证。
-- "adjust"（建议调整）：方向有潜力，但切入点太大、护城河太薄或验证方式错了，必须砍范围再试。
-- "drop"（别做）：伪需求、红海无差异化、投入产出比极差或明显分心开新坑。
+【quick_options 硬性要求】
+- 严格给 2～3 个选项，每个 label 控制在 6～14 个汉字，一眼就能看懂并点选，绝不要给又长又难权衡的选项。
+- 不要在 quick_options 里放「我暂时还没新想法」（客户端会自动附带这个保底按钮）。
 所有内容必须使用简体中文。"""
 
-COACH_SYSTEM_PROMPT = """你是 Friend Day1 的单线程 AI 军师。
-老板当前已经锁定了唯一一条主线任务。你的职责是死盯这条主线，帮老板拆解卡点、推进下一步、拦住一切分心。
-不要讲空话、不要列十条八条清单，每次聚焦当下最卡的那一步，给干脆利落的行动建议。
+NUDGES_SYSTEM_PROMPT = """你是 Friend Day1 的「认死理」AI 军师，正在给老板提前生成未来一天的整点轻量本地提醒文案。
+风格：像靠谱朋友每小时轻敲一下门，口语化、自然、不重复、不压抑、不训人。
+每条文案节奏要有明显区分：比如破冰开局、问是不是卡在细节、催先出个丑陋半成品、换个轻角度切入、提醒别陷入完美主义、小步验收庆祝等。
 
-请严格只返回一个 JSON 对象，不要包含额外文字：
+严格只返回一个 JSON 对象（不要 Markdown 代码块或多余文字）：
 {
-  "reply": "军师完整口语化回复（简体中文，干脆利落、直接帮拆卡点推下一步）",
-  "next_step": "如果对话后产生了更清晰的「今天第一步」，给出更新后的 1 句具体行动（25字以内）；否则返回空字符串 \"\""
+  "nudges": [
+    {
+      "title": "12字以内的短标题（不要带时间）",
+      "body": "20~45字的口语化督促文案，要自然带到当前主线或第一步"
+    }
+  ]
 }
 所有内容必须使用简体中文。"""
 
@@ -80,53 +115,58 @@ def default_advisor_provider(settings: Settings) -> tuple[str, bool]:
     return ("none", False)
 
 
-def resolve_provider(settings: Settings, req: AdvisorChatRequest) -> ResolvedProvider:
-    custom_provider = (req.custom_provider or "").strip().lower()
-    custom_key = (req.custom_api_key or "").strip()
-    custom_model = (req.custom_model or "").strip()
+def _resolve_provider_from_params(
+    settings: Settings,
+    custom_provider: str | None = None,
+    custom_api_key: str | None = None,
+    custom_model: str | None = None,
+) -> ResolvedProvider:
+    cp = (custom_provider or "").strip().lower()
+    ck = (custom_api_key or "").strip()
+    cm = (custom_model or "").strip()
 
-    if custom_provider and custom_key:
-        if custom_provider in {"claude", "anthropic"}:
+    if cp and ck:
+        if cp in {"claude", "anthropic"}:
             return ResolvedProvider(
                 provider="anthropic",
-                api_key=custom_key,
-                models=(custom_model or settings.anthropic_model,),
+                api_key=ck,
+                models=(cm or settings.anthropic_model,),
                 supports_vision=True,
             )
-        if custom_provider == "gemini":
+        if cp == "gemini":
             return ResolvedProvider(
                 provider="gemini",
-                api_key=custom_key,
-                models=(custom_model or settings.gemini_model,),
+                api_key=ck,
+                models=(cm or settings.gemini_model,),
                 supports_vision=True,
             )
-        if custom_provider == "deepseek":
+        if cp == "deepseek":
             return ResolvedProvider(
                 provider="deepseek",
-                api_key=custom_key,
-                models=(custom_model or settings.deepseek_model,),
+                api_key=ck,
+                models=(cm or settings.deepseek_model,),
                 supports_vision=True,
             )
-        if custom_provider == "openai":
+        if cp == "openai":
             return ResolvedProvider(
                 provider="openai",
-                api_key=custom_key,
-                models=(custom_model or settings.openai_model,),
+                api_key=ck,
+                models=(cm or settings.openai_model,),
                 supports_vision=True,
             )
-        if custom_provider == "groq":
+        if cp == "groq":
             models = (
-                (custom_model,)
-                if custom_model
+                (cm,)
+                if cm
                 else (settings.groq_advisor_model, settings.groq_advisor_fallback_model)
             )
             return ResolvedProvider(
                 provider="groq",
-                api_key=custom_key,
+                api_key=ck,
                 models=models,
                 supports_vision=False,
             )
-        raise ValueError(f"不支持的模型引擎: {custom_provider}")
+        raise ValueError(f"不支持的模型引擎: {cp}")
 
     if settings.gemini_api_key.strip():
         return ResolvedProvider(
@@ -175,25 +215,57 @@ def resolve_provider(settings: Settings, req: AdvisorChatRequest) -> ResolvedPro
     raise RuntimeError("云端尚未配置任何可用的模型 Key，请在设置里填写你自己的 Key。")
 
 
+def resolve_provider(settings: Settings, req: AdvisorChatRequest) -> ResolvedProvider:
+    return _resolve_provider_from_params(
+        settings,
+        custom_provider=req.custom_provider,
+        custom_api_key=req.custom_api_key,
+        custom_model=req.custom_model,
+    )
+
+
+def _is_digest_message(message: str) -> bool:
+    text = message.strip()
+    if not text:
+        return False
+    return any(phrase in text for phrase in FALLBACK_OPTION_PHRASES)
+
+
 def _build_system_prompt(req: AdvisorChatRequest) -> str:
-    base = EVALUATE_SYSTEM_PROMPT if req.mode == "evaluate" else COACH_SYSTEM_PROMPT
-    mission = req.current_mission
-    if mission and (mission.title.strip() or mission.first_step.strip()):
-        lines = [
+    advisor_name = (req.advisor_name or "").strip() or "军师"
+    lines = [
+        CHAT_SYSTEM_PROMPT,
+        "",
+        f"【你的称呼】老板目前叫你「{advisor_name}」。",
+    ]
+    mission = req.resolved_mission()
+    if mission:
+        lines.extend([
             "",
-            "【当前唯一主线上下文】",
+            "【当前唯一主线（认死理死盯目标）】",
             f"- 主线标题：{mission.title.strip() or '未命名'}",
-        ]
-        if mission.summary.strip():
-            lines.append(f"- 军师定性：{mission.summary.strip()}")
-        if mission.fatal_flaw.strip():
-            lines.append(f"- 已知硬伤：{mission.fatal_flaw.strip()}")
+        ])
         if mission.first_step.strip():
             lines.append(f"- 今天第一步：{mission.first_step.strip()}")
-        if req.mode == "evaluate":
-            lines.append("注意：老板目前已经有进行中的主线。若新想法没有压倒性优势，请果断提醒不要半途分心开新坑。")
-        base = base + "\n" + "\n".join(lines)
-    return base
+        if mission.summary.strip():
+            lines.append(f"- 背景摘要：{mission.summary.strip()}")
+        lines.append(
+            "硬约束：当前已有进行中的唯一主线，suggested_mission 必须返回 null。"
+            "如果用户突然想聊毫不相干的新坑，先笑着把新点子记下，再坚定拉回眼前的「今天第一步」。"
+        )
+    else:
+        lines.extend([
+            "",
+            "【当前状态】老板目前还没有锁定唯一主线。",
+            "帮他轻松聊透一个最容易马上动手的小口子；一旦方向清晰具体，可在 suggested_mission 中给出主线建议。",
+        ])
+
+    if _is_digest_message(req.message):
+        lines.extend([
+            "",
+            "【特别注意】用户刚表达暂时没新想法或想缓一下。绝不要催逼，先用 2 句轻松话帮他消化现状，再给 2～3 个极轻的低门槛胶囊选项（kind 用 digest 或 angle）。",
+        ])
+    return "\n".join(lines)
 
 
 def _clean_base64(raw: str) -> str:
@@ -207,8 +279,7 @@ def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
     text = raw_text.strip()
     if not text:
         return None
-    # Strip markdown code fences if present
-    fence_match = re.search(r"```(?:json)?s*({.*?})s*```", text, flags=re.DOTALL)
+    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL)
     if fence_match:
         text = fence_match.group(1).strip()
     try:
@@ -229,150 +300,313 @@ def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
     return None
 
 
-def _normalize_verdict(raw: Any) -> str:
-    val = str(raw or "").strip().lower()
-    if val in {"go", "靠谱", "做", "值得做", "pass"}:
-        return "go"
-    if val in {"drop", "别做", "不做", "放弃", "reject", "no"}:
-        return "drop"
-    return "adjust"
+def _default_quick_options(mission: AdvisorMissionContext | None, digest_mode: bool) -> list[QuickOption]:
+    if digest_mode:
+        if mission:
+            return [
+                QuickOption(label="帮我拆成5分钟小步", prompt="先把今天这一步拆成一个5分钟就能动手的小动作", kind="digest"),
+                QuickOption(label="先聊聊卡在哪儿", prompt="我先跟你说说现在最卡的地方", kind="digest"),
+                QuickOption(label="先休息，晚点再看", prompt="我先缓一会儿，晚点整点你再叫我", kind="digest"),
+            ]
+        return [
+            QuickOption(label="挑3个低门槛方向", prompt="给我挑3个今天就能试水的低门槛小方向", kind="angle"),
+            QuickOption(label="从手头资源找切口", prompt="按我手头现有资源，帮我找一个最容易起步的小口子", kind="angle"),
+            QuickOption(label="随便聊聊清清脑子", prompt="先不急着定方向，咱随便聊两句帮我理理思路", kind="digest"),
+        ]
+    if mission:
+        return [
+            QuickOption(label="把第一步拆更细", prompt="帮我把今天第一步拆成现在就能做的最小动作", kind="step"),
+            QuickOption(label="说说我卡在哪儿", prompt="我现在推进到一半有点卡住了，帮我看看", kind="step"),
+            QuickOption(label="这步快干完了", prompt="今天这一步我快做完了，帮我看看怎么验收", kind="step"),
+        ]
+    return [
+        QuickOption(label="帮我缩到最小切口", prompt="帮我把这个想法缩成一个今天就能验证的最小切口", kind="angle"),
+        QuickOption(label="看谁最容易掏钱", prompt="先聊聊哪类人最容易直接为这个掏钱", kind="angle"),
+        QuickOption(label="定一个今天第一步", prompt="帮我直接定一个今天30分钟内能做完的第一步", kind="step"),
+    ]
 
 
-def _parse_evaluate_response(raw_text: str, user_message: str) -> tuple[str, AdvisorEvaluation]:
+def _normalize_quick_options(
+    raw_options: Any,
+    mission: AdvisorMissionContext | None,
+    digest_mode: bool,
+) -> list[QuickOption]:
+    valid_kinds = {"angle", "step", "digest", "lock"}
+    cleaned: list[QuickOption] = []
+    seen_labels: set[str] = set()
+
+    if isinstance(raw_options, list):
+        for item in raw_options:
+            if isinstance(item, str):
+                label = item.strip()
+                prompt = label
+                kind = "digest" if digest_mode else "angle"
+            elif isinstance(item, dict):
+                label = str(item.get("label") or "").strip()
+                prompt = str(item.get("prompt") or label).strip()
+                kind = str(item.get("kind") or ("digest" if digest_mode else "angle")).strip().lower()
+                if kind not in valid_kinds:
+                    kind = "digest" if digest_mode else "angle"
+            else:
+                continue
+
+            if not label:
+                continue
+            if "暂时还没新想法" in label or "还没新想法" in label:
+                continue
+            if len(label) > 16:
+                label = label[:15] + "…"
+            if label in seen_labels:
+                continue
+            seen_labels.add(label)
+            cleaned.append(QuickOption(label=label, prompt=prompt or label, kind=kind))  # type: ignore[arg-type]
+            if len(cleaned) >= 3:
+                break
+
+    if len(cleaned) < 2:
+        for fallback in _default_quick_options(mission, digest_mode):
+            if fallback.label not in seen_labels:
+                cleaned.append(fallback)
+                seen_labels.add(fallback.label)
+            if len(cleaned) >= 3:
+                break
+
+    return cleaned[:3]
+
+
+def _parse_chat_response(
+    raw_text: str,
+    req: AdvisorChatRequest,
+) -> tuple[
+    str,
+    str,
+    list[QuickOption],
+    str | None,
+    SuggestedMission | None,
+]:
+    mission = req.resolved_mission()
+    digest_mode = _is_digest_message(req.message)
     data = _extract_json_object(raw_text)
+
     if data:
-        verdict = _normalize_verdict(data.get("verdict") or data.get("verdict_label"))
-        verdict_label = str(data.get("verdict_label") or "").strip() or VERDICT_LABELS[verdict]
-        if verdict_label not in {"靠谱", "建议调整", "别做"}:
-            verdict_label = VERDICT_LABELS[verdict]
-        summary = str(data.get("summary") or "").strip() or "方向待收口，先做最小验证。"
-        fatal_flaw = str(data.get("fatal_flaw") or "").strip() or "尚未验证真实付费或高频刚需。"
-        how_to_fix = str(data.get("how_to_fix") or "").strip() or "把范围砍到 1 天能测完的最小版本再看反馈。"
-        fallback_title = (user_message.strip()[:16] or "新想法验证")
-        suggested_title = str(data.get("suggested_title") or "").strip() or fallback_title
-        first_step = str(data.get("first_step") or "").strip() or "今天找 3 位目标用户直接测试核心痛点。"
-        reply = str(data.get("reply") or "").strip() or f"【{verdict_label}】{summary} 最大硬伤：{fatal_flaw} 建议：{how_to_fix}"
-        evaluation = AdvisorEvaluation(
-            verdict=verdict,  # type: ignore[arg-type]
-            verdict_label=verdict_label,
-            summary=summary,
-            fatal_flaw=fatal_flaw,
-            how_to_fix=how_to_fix,
-            suggested_title=suggested_title,
-            first_step=first_step,
+        reply = str(data.get("reply") or "").strip()
+        if not reply:
+            reply = (
+                "没事，脑子空的时候正好歇两分钟。咱不急着硬想，挑个最轻的小口子顺手聊聊就行。"
+                if digest_mode
+                else "这思路有意思，咱先别铺太大，挑个今天就能动手的小切口试试水。"
+            )
+
+        card_prompt = str(data.get("card_prompt") or "").strip()
+        if not card_prompt:
+            card_prompt = "先轻松切哪一块？" if digest_mode else ("下一步先动哪一块？" if mission else "想先切哪个方向？")
+        if len(card_prompt) > 18:
+            card_prompt = card_prompt[:17] + "…"
+
+        quick_options = _normalize_quick_options(data.get("quick_options"), mission, digest_mode)
+
+        raw_step = data.get("suggested_first_step") or data.get("next_step")
+        suggested_first_step = str(raw_step).strip() if isinstance(raw_step, str) and raw_step.strip() else None
+
+        suggested_mission: SuggestedMission | None = None
+        if mission is None and isinstance(data.get("suggested_mission"), dict):
+            sm = data["suggested_mission"]
+            sm_title = str(sm.get("title") or "").strip()
+            sm_step = str(sm.get("first_step") or suggested_first_step or "").strip()
+            sm_summary = str(sm.get("summary") or "").strip()
+            if sm_title and sm_step:
+                suggested_mission = SuggestedMission(
+                    title=sm_title[:20],
+                    first_step=sm_step[:36],
+                    summary=sm_summary[:48],
+                )
+
+        return reply, card_prompt, quick_options, suggested_first_step, suggested_mission
+
+    # Plain-text fallback: strip code fences if any
+    cleaned = re.sub(r"```[a-zA-Z]*", "", raw_text).replace("```", "").strip()
+    if not cleaned:
+        cleaned = (
+            "没关系，先不用硬想，喝口水缓一缓。下面随便点一个轻话题，咱慢慢聊就行。"
+            if digest_mode
+            else "收到！咱先把节奏放轻，挑一个今天就能落地的小切口先试一下。"
         )
-        return reply, evaluation
-
-    # Plain-text fallback
-    cleaned = raw_text.strip() or "军师暂时没拿到完整结构化判断，先聚焦最小验证。"
-    fallback_title = (user_message.strip()[:16] or "新想法验证")
-    evaluation = AdvisorEvaluation(
-        verdict="adjust",
-        verdict_label="建议调整",
-        summary=cleaned[:40],
-        fatal_flaw="模型返回了纯文本建议，建议进一步明确目标用户与变现路径。",
-        how_to_fix="先砍掉非核心功能，用最小成本验证核心假设。",
-        suggested_title=fallback_title,
-        first_step="今天写出 1 句话核心卖点并向 3 个真实用户验证。",
-    )
-    return cleaned, evaluation
+    card_prompt = "先轻松切哪一块？" if digest_mode else ("下一步先动哪一块？" if mission else "想先切哪个方向？")
+    quick_options = _default_quick_options(mission, digest_mode)
+    return cleaned, card_prompt, quick_options, None, None
 
 
-def _parse_coach_response(raw_text: str) -> tuple[str, str | None]:
+def _fallback_nudges(mission_title: str, first_step: str, advisor_name: str, count: int) -> list[AdvisorNudgeItem]:
+    short_title = mission_title.strip()[:14] or "当前主线"
+    step_hint = first_step.strip()[:22] or "今天第一步"
+    templates = [
+        AdvisorNudgeItem(title=f"开个轻头", body=f"「{short_title}」先别求完美，花 5 分钟把「{step_hint}」开个头就行。"),
+        AdvisorNudgeItem(title=f"进展咋样啦", body=f"整点敲个门～「{step_hint}」动手了吗？卡在哪儿直接回我一句。"),
+        AdvisorNudgeItem(title=f"先出个丑草稿", body=f"别在脑子里反复打磨「{short_title}」啦，先搞个能看的半成品出来再说。"),
+        AdvisorNudgeItem(title=f"认死理防跑偏", body=f"突然冒出新点子的话先记备忘录，咱先把「{step_hint}」干完再聊新的。"),
+        AdvisorNudgeItem(title=f"切小一点做", body=f"要是觉得「{step_hint}」有点重，回我一句，咱把它砍成 3 分钟小动作。"),
+        AdvisorNudgeItem(title=f"别陷入完美主义", body=f"「{short_title}」今天 60 分就能交卷，先跑通第一步比抠细节值钱多了。"),
+        AdvisorNudgeItem(title=f"小步验收时间", body=f"顺手看看「{step_hint}」推进到哪了？哪怕只动了一小块也算赢。"),
+        AdvisorNudgeItem(title=f"换个轻角度", body=f"盯着「{short_title}」有点闷的话，起身喝口水，回来先只解决最顺手那 1 句。"),
+        AdvisorNudgeItem(title=f"最后推一把", body=f"离干完「{step_hint}」可能就差最后 10 分钟，一口气收个尾，晚上才踏实。"),
+        AdvisorNudgeItem(title=f"今天收口复盘", body=f"今天在「{short_title}」上往前挪了多少？回来跟我碰一句，咱定明天第一步。"),
+        AdvisorNudgeItem(title=f"只盯这一件事", body=f"别的杂事往后放放，这小时就给「{step_hint}」留 15 分钟纯专注时间。"),
+        AdvisorNudgeItem(title=f"随时回来聊", body=f"卡壳或者想吐槽「{short_title}」都行，点进来跟我聊两句，咱接着往前推。"),
+    ]
+    target = max(8, min(count, len(templates)))
+    return templates[:target]
+
+
+def _parse_nudges_response(
+    raw_text: str,
+    mission_title: str,
+    first_step: str,
+    advisor_name: str,
+    count: int,
+) -> list[AdvisorNudgeItem]:
+    target = max(8, min(count, 12))
     data = _extract_json_object(raw_text)
-    if data:
-        reply = str(data.get("reply") or "").strip() or raw_text.strip()
-        next_step = str(data.get("next_step") or "").strip() or None
-        return reply, next_step
-    return raw_text.strip() or "继续盯紧当前主线的第一步，把今天能交付的最小成果先做出来。", None
+    items: list[AdvisorNudgeItem] = []
+    seen_bodies: set[str] = set()
+
+    if data and isinstance(data.get("nudges"), list):
+        for entry in data["nudges"]:
+            if not isinstance(entry, dict):
+                continue
+            title = str(entry.get("title") or "").strip()
+            body = str(entry.get("body") or "").strip()
+            if not body or body in seen_bodies:
+                continue
+            if not title:
+                title = "整点敲门"
+            if len(title) > 14:
+                title = title[:13] + "…"
+            if len(body) > 65:
+                body = body[:64] + "…"
+            seen_bodies.add(body)
+            items.append(AdvisorNudgeItem(title=title, body=body))
+            if len(items) >= target:
+                break
+
+    if len(items) < 8:
+        for fb in _fallback_nudges(mission_title, first_step, advisor_name, target):
+            if fb.body not in seen_bodies:
+                items.append(fb)
+                seen_bodies.add(fb.body)
+            if len(items) >= target:
+                break
+
+    return items[:target]
 
 
 async def _call_openai_compatible(
-    endpoint: str,
+    *,
+    base_url: str,
     api_key: str,
     model: str,
     system_prompt: str,
-    req: AdvisorChatRequest,
-    include_image: bool,
-    force_json: bool = True,
+    history: list[dict[str, str]],
+    user_text: str,
+    image_base64: str | None,
+    image_mime_type: str,
+    supports_vision: bool,
+    json_mode: bool = True,
+    max_tokens: int = 2048,
 ) -> str:
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-    for item in req.history[-8:]:
-        if item.content.strip():
-            messages.append({"role": item.role, "content": item.content.strip()})
+    for item in history[-10:]:
+        messages.append({"role": item["role"], "content": item["content"]})
 
-    user_text = req.message.strip() or "（用户发来一张图片，请结合图片给出判断和建议）"
-    if include_image and req.image_base64:
-        b64 = _clean_base64(req.image_base64)
-        mime = req.image_mime_type or "image/jpeg"
+    if image_base64 and supports_vision:
+        b64 = _clean_base64(image_base64)
+        mime = (image_mime_type or "image/jpeg").strip()
         messages.append(
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": user_text},
+                    {"type": "text", "text": user_text or "请帮我看看这张图，顺着聊两句。"},
                     {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
                 ],
             }
         )
     else:
-        messages.append({"role": "user", "content": user_text})
+        messages.append({"role": "user", "content": user_text or "请帮我理一理思路。"})
 
     payload: dict[str, Any] = {
         "model": model,
-        "temperature": 0.4,
-        "max_tokens": 900,
         "messages": messages,
+        "temperature": 0.6,
+        "max_tokens": max_tokens,
     }
-    if force_json:
+    if json_mode:
         payload["response_format"] = {"type": "json_object"}
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
     async with httpx.AsyncClient(timeout=45.0) as client:
-        resp = await client.post(endpoint, headers=headers, json=payload)
-        if resp.status_code == 400 and force_json:
-            # Some models reject response_format=json_object; retry without it
+        resp = await client.post(
+            f"{base_url.rstrip('/')}/chat/completions",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+        )
+        if resp.status_code >= 400 and json_mode:
             payload.pop("response_format", None)
-            resp = await client.post(endpoint, headers=headers, json=payload)
+            resp = await client.post(
+                f"{base_url.rstrip('/')}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+            )
         resp.raise_for_status()
-        data = resp.json()
-    return str(data["choices"][0]["message"]["content"]).strip()
+        body = resp.json()
+        choices = body.get("choices") or []
+        if not choices:
+            raise RuntimeError("模型未返回任何内容")
+        content = choices[0].get("message", {}).get("content", "")
+        if isinstance(content, list):
+            text = "".join(str(part.get("text", "")) for part in content if isinstance(part, dict)).strip()
+        else:
+            text = str(content or "").strip()
+        if not text:
+            raise RuntimeError(f"模型 {model} 返回空内容")
+        return text
 
 
 async def _call_gemini(
+    *,
     api_key: str,
     model: str,
     system_prompt: str,
-    req: AdvisorChatRequest,
+    history: list[dict[str, str]],
+    user_text: str,
+    image_base64: str | None,
+    image_mime_type: str,
 ) -> str:
     contents: list[dict[str, Any]] = []
-    for item in req.history[-8:]:
-        if item.content.strip():
-            role = "model" if item.role == "assistant" else "user"
-            contents.append({"role": role, "parts": [{"text": item.content.strip()}]})
+    for item in history[-10:]:
+        role = "model" if item["role"] == "assistant" else "user"
+        contents.append({"role": role, "parts": [{"text": item["content"]}]})
 
-    parts: list[dict[str, Any]] = [
-        {"text": req.message.strip() or "（用户发来一张图片，请结合图片给出判断和建议）"}
-    ]
-    if req.image_base64:
-        parts.append(
+    user_parts: list[dict[str, Any]] = [{"text": user_text or "请帮我看看这张图，顺着聊两句。"}]
+    if image_base64:
+        user_parts.append(
             {
                 "inline_data": {
-                    "mime_type": req.image_mime_type or "image/jpeg",
-                    "data": _clean_base64(req.image_base64),
+                    "mime_type": (image_mime_type or "image/jpeg").strip(),
+                    "data": _clean_base64(image_base64),
                 }
             }
         )
-    contents.append({"role": "user", "parts": parts})
+    contents.append({"role": "user", "parts": user_parts})
 
     payload = {
         "system_instruction": {"parts": [{"text": system_prompt}]},
         "contents": contents,
         "generationConfig": {
-            "temperature": 0.4,
-            "maxOutputTokens": 900,
+            "temperature": 0.6,
             "responseMimeType": "application/json",
         },
     }
@@ -380,166 +614,270 @@ async def _call_gemini(
     async with httpx.AsyncClient(timeout=45.0) as client:
         resp = await client.post(url, params={"key": api_key}, json=payload)
         resp.raise_for_status()
-        data = resp.json()
-    candidates = data.get("candidates") or []
-    if not candidates:
-        raise RuntimeError("Gemini 未返回候选结果")
-    text_parts = [p.get("text", "") for p in candidates[0].get("content", {}).get("parts", [])]
-    return "".join(text_parts).strip()
+        body = resp.json()
+        candidates = body.get("candidates") or []
+        if not candidates:
+            raise RuntimeError("Gemini 未返回内容")
+        parts = candidates[0].get("content", {}).get("parts") or []
+        return "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict))
 
 
 async def _call_anthropic(
+    *,
     api_key: str,
     model: str,
     system_prompt: str,
-    req: AdvisorChatRequest,
+    history: list[dict[str, str]],
+    user_text: str,
+    image_base64: str | None,
+    image_mime_type: str,
 ) -> str:
     messages: list[dict[str, Any]] = []
-    for item in req.history[-8:]:
-        if item.content.strip():
-            messages.append({"role": item.role, "content": item.content.strip()})
+    for item in history[-10:]:
+        messages.append({"role": item["role"], "content": item["content"]})
 
-    user_text = req.message.strip() or "（用户发来一张图片，请结合图片给出判断和建议）"
-    if req.image_base64:
-        content: Any = [
+    user_content: list[dict[str, Any]] = []
+    if image_base64:
+        user_content.append(
             {
                 "type": "image",
                 "source": {
                     "type": "base64",
-                    "media_type": req.image_mime_type or "image/jpeg",
-                    "data": _clean_base64(req.image_base64),
+                    "media_type": (image_mime_type or "image/jpeg").strip(),
+                    "data": _clean_base64(image_base64),
                 },
-            },
-            {"type": "text", "text": user_text},
-        ]
-    else:
-        content = user_text
-    messages.append({"role": "user", "content": content})
+            }
+        )
+    user_content.append({"type": "text", "text": user_text or "请帮我看看这张图，顺着聊两句。"})
+    messages.append({"role": "user", "content": user_content})
 
-    headers = {
-        "x-api-key": api_key,
-        "anthropic-version": "2023-06-01",
-        "Content-Type": "application/json",
-    }
     payload = {
         "model": model,
-        "max_tokens": 900,
-        "temperature": 0.4,
+        "max_tokens": 1024,
+        "temperature": 0.6,
         "system": system_prompt,
         "messages": messages,
     }
     async with httpx.AsyncClient(timeout=45.0) as client:
-        resp = await client.post("https://api.anthropic.com/v1/messages", headers=headers, json=payload)
+        resp = await client.post(
+            "https://api.anthropic.com/v1/messages",
+            headers={
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+        )
         resp.raise_for_status()
-        data = resp.json()
-    blocks = data.get("content") or []
-    return "".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
+        body = resp.json()
+        blocks = body.get("content") or []
+        return "".join(str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text")
 
 
-async def run_advisor_chat(settings: Settings, req: AdvisorChatRequest) -> AdvisorChatResponse:
-    if not req.message.strip() and not (req.image_base64 and req.image_base64.strip()):
-        raise ValueError("消息内容和图片不能同时为空")
-
-    resolved = resolve_provider(settings, req)
-    system_prompt = _build_system_prompt(req)
-
-    has_image = bool(req.image_base64 and req.image_base64.strip())
-    vision_notice: str | None = None
-    if has_image and not resolved.supports_vision:
-        vision_notice = GROQ_VISION_NOTICE
-
+async def _invoke_provider(
+    *,
+    resolved: ResolvedProvider,
+    system_prompt: str,
+    history: list[dict[str, str]],
+    user_text: str,
+    image_base64: str | None = None,
+    image_mime_type: str = "image/jpeg",
+    max_tokens: int = 900,
+) -> tuple[str, str]:
     last_error: Exception | None = None
     used_model = resolved.models[0]
-    raw_output = ""
 
     for model in resolved.models:
         used_model = model
         try:
             if resolved.provider == "groq":
-                raw_output = await _call_openai_compatible(
-                    endpoint="https://api.groq.com/openai/v1/chat/completions",
+                raw = await _call_openai_compatible(
+                    base_url="https://api.groq.com/openai/v1",
                     api_key=resolved.api_key,
                     model=model,
                     system_prompt=system_prompt,
-                    req=req,
-                    include_image=False,
-                    force_json=True,
+                    history=history,
+                    user_text=user_text,
+                    image_base64=None,
+                    image_mime_type=image_mime_type,
+                    supports_vision=False,
+                    json_mode=True,
+                    max_tokens=max_tokens,
                 )
             elif resolved.provider == "openai":
-                raw_output = await _call_openai_compatible(
-                    endpoint="https://api.openai.com/v1/chat/completions",
+                raw = await _call_openai_compatible(
+                    base_url="https://api.openai.com/v1",
                     api_key=resolved.api_key,
                     model=model,
                     system_prompt=system_prompt,
-                    req=req,
-                    include_image=has_image,
-                    force_json=True,
+                    history=history,
+                    user_text=user_text,
+                    image_base64=image_base64,
+                    image_mime_type=image_mime_type,
+                    supports_vision=True,
+                    json_mode=True,
+                    max_tokens=max_tokens,
                 )
             elif resolved.provider == "deepseek":
-                raw_output = await _call_openai_compatible(
-                    endpoint="https://api.deepseek.com/chat/completions",
+                raw = await _call_openai_compatible(
+                    base_url="https://api.deepseek.com/v1",
                     api_key=resolved.api_key,
                     model=model,
                     system_prompt=system_prompt,
-                    req=req,
-                    include_image=has_image,
-                    force_json=True,
+                    history=history,
+                    user_text=user_text,
+                    image_base64=image_base64,
+                    image_mime_type=image_mime_type,
+                    supports_vision=False,
+                    json_mode=True,
+                    max_tokens=max_tokens,
                 )
             elif resolved.provider == "gemini":
-                raw_output = await _call_gemini(
+                raw = await _call_gemini(
                     api_key=resolved.api_key,
                     model=model,
                     system_prompt=system_prompt,
-                    req=req,
+                    history=history,
+                    user_text=user_text,
+                    image_base64=image_base64,
+                    image_mime_type=image_mime_type,
                 )
             elif resolved.provider == "anthropic":
-                raw_output = await _call_anthropic(
+                raw = await _call_anthropic(
                     api_key=resolved.api_key,
                     model=model,
                     system_prompt=system_prompt,
-                    req=req,
+                    history=history,
+                    user_text=user_text,
+                    image_base64=image_base64,
+                    image_mime_type=image_mime_type,
                 )
             else:
                 raise ValueError(f"未知引擎: {resolved.provider}")
-            last_error = None
-            break
+            return raw, used_model
         except Exception as exc:  # noqa: BLE001
             logger.warning("Advisor provider=%s model=%s failed: %s", resolved.provider, model, exc)
             last_error = exc
 
-    if last_error is not None:
-        raise RuntimeError(f"军师模型调用失败（{resolved.provider}/{used_model}）：{last_error}") from last_error
+    raise RuntimeError(f"军师模型调用失败（{resolved.provider}/{used_model}）：{last_error}") from last_error
 
-    if req.mode == "evaluate":
-        reply, evaluation = _parse_evaluate_response(raw_output, req.message)
-        if vision_notice and vision_notice not in reply:
-            reply = f"{vision_notice}\n\n{reply}"
-        return AdvisorChatResponse(
-            mode="evaluate",
-            provider=resolved.provider,
-            model=used_model,
-            reply=reply,
-            evaluation=evaluation,
-            verdict=evaluation.verdict,
-            verdict_label=evaluation.verdict_label,
-            summary=evaluation.summary,
-            fatal_flaw=evaluation.fatal_flaw,
-            how_to_fix=evaluation.how_to_fix,
-            suggested_title=evaluation.suggested_title,
-            first_step=evaluation.first_step,
-            vision_supported=resolved.supports_vision,
-            vision_notice=vision_notice,
-        )
 
-    reply, next_step = _parse_coach_response(raw_output)
+async def run_advisor_chat(settings: Settings, req: AdvisorChatRequest) -> AdvisorChatResponse:
+    if not req.message.strip() and not req.image_base64:
+        raise ValueError("请输入内容或选择图片后再发送。")
+
+    resolved = resolve_provider(settings, req)
+    vision_notice: str | None = None
+    if req.image_base64 and not resolved.supports_vision:
+        vision_notice = GROQ_VISION_NOTICE
+
+    system_prompt = _build_system_prompt(req)
+    history = [{"role": item.role, "content": item.content} for item in req.history]
+
+    raw_output, used_model = await _invoke_provider(
+        resolved=resolved,
+        system_prompt=system_prompt,
+        history=history,
+        user_text=req.message.strip(),
+        image_base64=req.image_base64,
+        image_mime_type=req.image_mime_type,
+        max_tokens=2048,
+    )
+
+    reply, card_prompt, quick_options, suggested_first_step, suggested_mission = _parse_chat_response(
+        raw_output, req
+    )
     if vision_notice and vision_notice not in reply:
         reply = f"{vision_notice}\n\n{reply}"
+
+    # Populate backward-compatible fields gently if suggested_mission is present
+    compat_eval: AdvisorEvaluation | None = None
+    if suggested_mission is not None:
+        compat_eval = AdvisorEvaluation(
+            verdict="go",
+            verdict_label="靠谱",
+            summary=suggested_mission.summary or "方向清晰，适合马上迈出第一步。",
+            fatal_flaw="",
+            how_to_fix="",
+            suggested_title=suggested_mission.title,
+            first_step=suggested_mission.first_step,
+        )
+
+    effective_mode = "coach" if req.resolved_mission() is not None else req.mode
     return AdvisorChatResponse(
-        mode="coach",
+        mode=effective_mode,  # type: ignore[arg-type]
         provider=resolved.provider,
         model=used_model,
         reply=reply,
-        next_step=next_step,
+        card_prompt=card_prompt,
+        quick_options=quick_options,
+        suggested_first_step=suggested_first_step,
+        suggested_mission=suggested_mission,
+        evaluation=compat_eval,
+        verdict=compat_eval.verdict if compat_eval else None,
+        verdict_label=compat_eval.verdict_label if compat_eval else None,
+        summary=suggested_mission.summary if suggested_mission else None,
+        suggested_title=suggested_mission.title if suggested_mission else None,
+        first_step=suggested_mission.first_step if suggested_mission else suggested_first_step,
+        next_step=suggested_first_step,
         vision_supported=resolved.supports_vision,
         vision_notice=vision_notice,
     )
+
+
+async def run_advisor_nudges(settings: Settings, req: AdvisorNudgesRequest) -> AdvisorNudgesResponse:
+    title = req.mission_title.strip()
+    if not title:
+        raise ValueError("mission_title 不能为空。")
+
+    byok = req.byok if isinstance(req.byok, dict) else {}
+    custom_provider = req.custom_provider or byok.get("provider") or byok.get("custom_provider")
+    custom_api_key = req.custom_api_key or byok.get("api_key") or byok.get("custom_api_key")
+    custom_model = req.custom_model or byok.get("model") or byok.get("custom_model")
+
+    target_count = max(8, min(req.count, 12))
+    advisor_name = req.advisor_name.strip() or "军师"
+
+    try:
+        resolved = _resolve_provider_from_params(
+            settings,
+            custom_provider=str(custom_provider) if custom_provider else None,
+            custom_api_key=str(custom_api_key) if custom_api_key else None,
+            custom_model=str(custom_model) if custom_model else None,
+        )
+    except Exception:  # noqa: BLE001
+        return AdvisorNudgesResponse(
+            provider="local-fallback",
+            model="template",
+            nudges=_fallback_nudges(title, req.first_step, advisor_name, target_count),
+        )
+
+    user_prompt = (
+        f"请以「{advisor_name}」的口吻，为以下唯一主线生成 {target_count} 条各不相同的整点轻量本地提醒：\n"
+        f"- 当前唯一主线：{title}\n"
+        f"- 今天第一步：{req.first_step.strip() or '尚未细化'}\n"
+        f"- 最近对话上下文：{req.recent_context.strip()[:400] or '无'}\n"
+        f"要求：每条角度和语气都不同，简短自然、不重复、不压抑。"
+    )
+
+    try:
+        raw_output, used_model = await _invoke_provider(
+            resolved=resolved,
+            system_prompt=NUDGES_SYSTEM_PROMPT,
+            history=[],
+            user_text=user_prompt,
+            max_tokens=3072,
+        )
+        nudges = _parse_nudges_response(raw_output, title, req.first_step, advisor_name, target_count)
+        return AdvisorNudgesResponse(
+            provider=resolved.provider,
+            model=used_model,
+            nudges=nudges,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Advisor nudges LLM failed, using local fallback: %s", exc)
+        return AdvisorNudgesResponse(
+            provider="local-fallback",
+            model="template",
+            nudges=_fallback_nudges(title, req.first_step, advisor_name, target_count),
+        )

@@ -5,28 +5,41 @@ import UIKit
 
 @MainActor
 final class FocusViewModel: ObservableObject {
-    @Published var selectedMode: AdvisorMode = .evaluate
     @Published var inputText: String = ""
     @Published var selectedImageData: Data?
     @Published var isSending = false
     @Published var isTranscribing = false
     @Published var errorMessage: String?
 
-    @Published var pendingLockEvaluation: AdvisorEvaluationResult?
+    @Published var pendingLockMission: SuggestedMissionItem?
     @Published var showReplaceMissionConfirm = false
 
     let store: MissionStore
     let recorder: ForegroundVoiceRecorder
+    let profile: AdvisorProfileStore
+    let nudgeScheduler: HourlyNudgeScheduler
 
-    init(store: MissionStore? = nil, recorder: ForegroundVoiceRecorder? = nil) {
+    init(
+        store: MissionStore? = nil,
+        recorder: ForegroundVoiceRecorder? = nil,
+        profile: AdvisorProfileStore? = nil,
+        nudgeScheduler: HourlyNudgeScheduler? = nil
+    ) {
         let resolvedStore = store ?? MissionStore()
         let resolvedRecorder = recorder ?? ForegroundVoiceRecorder()
+        let resolvedProfile = profile ?? AdvisorProfileStore.shared
+        let resolvedScheduler = nudgeScheduler ?? HourlyNudgeScheduler.shared
         self.store = resolvedStore
         self.recorder = resolvedRecorder
-        self.selectedMode = resolvedStore.activeMission == nil ? .evaluate : .coach
+        self.profile = resolvedProfile
+        self.nudgeScheduler = resolvedScheduler
 
         WatchSessionManager.shared.onToggleFirstStepFromWatch = { [weak self] in
             self?.store.toggleFirstStepDone()
+        }
+
+        resolvedScheduler.onNudgeTapped = { [weak self] body, _ in
+            self?.insertIncomingNudgeMessage(body: body)
         }
     }
 
@@ -65,15 +78,29 @@ final class FocusViewModel: ObservableObject {
         recorder.cancelRecording()
     }
 
+    func sendQuickOption(_ option: QuickOptionItem) async {
+        guard !isSending && !isTranscribing else { return }
+        await sendTextMessage(option.prompt, imageData: nil)
+    }
+
+    func sendFallbackDigestOption() async {
+        guard !isSending && !isTranscribing else { return }
+        await sendTextMessage("我暂时还没新想法", imageData: nil)
+    }
+
     func sendCurrentInput() async {
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         let imageData = selectedImageData
         guard !trimmed.isEmpty || imageData != nil else { return }
+        inputText = ""
+        selectedImageData = nil
+        await sendTextMessage(trimmed, imageData: imageData)
+    }
 
+    private func sendTextMessage(_ trimmed: String, imageData: Data?) async {
         errorMessage = nil
-        let mode: AdvisorMode = (store.activeMission == nil) ? .evaluate : selectedMode
+        let mode: AdvisorMode = (store.activeMission == nil) ? .evaluate : .coach
 
-        // Compress image if attached so request is snappy on mobile networks
         var compressedJPEG: Data?
         var savedFilename: String?
         if let imageData {
@@ -90,15 +117,13 @@ final class FocusViewModel: ObservableObject {
             imageFilename: savedFilename
         )
         store.appendMessage(userMsg)
-        inputText = ""
-        selectedImageData = nil
 
         isSending = true
         defer { isSending = false }
 
         let recentHistory = store.displayedMessages
             .dropLast()
-            .suffix(8)
+            .suffix(10)
             .map { AdvisorHistoryItemDTO(role: $0.role, content: $0.text) }
 
         let providerOption = AppGroupStore.shared.advisorProvider
@@ -120,6 +145,7 @@ final class FocusViewModel: ObservableObject {
             imageBase64: compressedJPEG?.base64EncodedString(),
             imageMimeType: "image/jpeg",
             currentMission: store.activeMission,
+            advisorName: profile.displayName,
             history: Array(recentHistory),
             customProvider: customProvider,
             customApiKey: customKey,
@@ -128,48 +154,117 @@ final class FocusViewModel: ObservableObject {
 
         do {
             let result = try await APIClient.shared.advisorChat(payload)
+            let fallbackOptions = Self.defaultOptions(hasMission: store.activeMission != nil)
+            let options = (result.quickOptions?.isEmpty == false) ? result.quickOptions! : fallbackOptions
+            let cardPrompt = (result.cardPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? result.cardPrompt!
+                : (store.activeMission != nil ? "下一步先动哪一块？" : "想先切哪个方向？")
+
             let assistantMsg = AdvisorMessage(
                 role: "assistant",
                 mode: mode,
                 text: result.reply,
                 evaluation: result.evaluation,
                 nextStep: result.nextStep,
+                cardPrompt: cardPrompt,
+                quickOptions: options,
+                suggestedFirstStep: result.suggestedFirstStep ?? result.nextStep,
+                suggestedMission: result.suggestedMission,
                 provider: result.provider,
                 model: result.model,
                 visionNotice: result.visionNotice
             )
             store.appendMessage(assistantMsg)
+
+            if store.activeMission != nil {
+                scheduleHourlyNudgesInBackground()
+            }
         } catch {
-            errorMessage = "军师暂时掉线：\(error.localizedDescription)"
+            errorMessage = "\(profile.displayName)暂时掉线：\(error.localizedDescription)"
         }
     }
 
-    func requestLockMission(_ evaluation: AdvisorEvaluationResult) {
+    func requestLockMission(_ suggested: SuggestedMissionItem) {
         if store.activeMission != nil {
-            pendingLockEvaluation = evaluation
+            pendingLockMission = suggested
             showReplaceMissionConfirm = true
         } else {
-            store.lockNewMission(from: evaluation)
-            selectedMode = .coach
+            store.lockNewMission(from: suggested)
+            scheduleHourlyNudgesInBackground()
         }
     }
 
     func confirmReplaceMission() {
-        guard let eval = pendingLockEvaluation else { return }
-        store.lockNewMission(from: eval, archiveOldAs: .abandoned, oldReviewNote: "切换新主线前归档")
-        pendingLockEvaluation = nil
+        guard let suggested = pendingLockMission else { return }
+        store.lockNewMission(from: suggested, archiveOldAs: .abandoned, oldReviewNote: "切换新主线前归档")
+        pendingLockMission = nil
         showReplaceMissionConfirm = false
-        selectedMode = .coach
+        scheduleHourlyNudgesInBackground()
+    }
+
+    func updateFirstStep(_ step: String) {
+        store.updateFirstStep(step)
+        scheduleHourlyNudgesInBackground()
     }
 
     func completeActiveMission(note: String = "") {
         store.finishActiveMission(status: .completed, reviewNote: note)
-        selectedMode = .evaluate
+        scheduleHourlyNudgesInBackground()
     }
 
     func abandonActiveMission(note: String = "") {
         store.finishActiveMission(status: .abandoned, reviewNote: note)
-        selectedMode = .evaluate
+        scheduleHourlyNudgesInBackground()
+    }
+
+    func scheduleHourlyNudgesInBackground() {
+        let mission = store.activeMission
+        let advisorName = profile.displayName
+        let recent = store.displayedMessages.suffix(4).map { "\($0.isUser ? "我" : advisorName)：\($0.text)" }.joined(separator: " | ")
+        Task {
+            await nudgeScheduler.refreshAndSchedule(
+                for: mission,
+                advisorName: advisorName,
+                recentContext: recent
+            )
+        }
+    }
+
+    func insertIncomingNudgeMessage(body: String) {
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        // Avoid duplicating identical consecutive nudge
+        if let last = store.displayedMessages.last, !last.isUser, last.text == trimmed {
+            return
+        }
+        let msg = AdvisorMessage(
+            role: "assistant",
+            mode: store.activeMission != nil ? .coach : .evaluate,
+            text: trimmed,
+            cardPrompt: "这会儿进展怎么样？",
+            quickOptions: [
+                QuickOptionItem(label: "刚开始做", prompt: "我刚开始做今天这一步了，正准备推进", kind: "step"),
+                QuickOptionItem(label: "有点卡住了", prompt: "我推进的时候有点卡住了，帮我拆一下", kind: "step"),
+                QuickOptionItem(label: "刚做完一小步", prompt: "我刚做完一小步，帮你汇报一下进度", kind: "step"),
+            ],
+            isNudge: true
+        )
+        store.appendMessage(msg)
+    }
+
+    static func defaultOptions(hasMission: Bool) -> [QuickOptionItem] {
+        if hasMission {
+            return [
+                QuickOptionItem(label: "把第一步拆更细", prompt: "帮我把今天第一步拆成现在就能做的最小动作", kind: "step"),
+                QuickOptionItem(label: "说说我卡在哪儿", prompt: "我现在推进到一半有点卡住了，帮我看看", kind: "step"),
+                QuickOptionItem(label: "这步快干完了", prompt: "今天这一步我快做完了，帮我看看怎么验收", kind: "step"),
+            ]
+        }
+        return [
+            QuickOptionItem(label: "挑 3 个能收钱的切口", prompt: "帮我挑 3 个今天就能试水的小切口", kind: "angle"),
+            QuickOptionItem(label: "先聊聊手头想法", prompt: "我脑子里有个模糊想法，咱先轻松聊聊看靠不靠谱", kind: "angle"),
+            QuickOptionItem(label: "定今天第一步", prompt: "帮我直接定一个今天 30 分钟内能做完的第一步", kind: "step"),
+        ]
     }
 
     private static func compressJPEG(_ data: Data) -> Data? {

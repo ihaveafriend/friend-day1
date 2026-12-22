@@ -71,6 +71,27 @@ public final class APIClient: @unchecked Sendable {
         }
     }
 
+
+    public func advisorNudges(_ payload: AdvisorNudgesPayload) async throws -> AdvisorNudgesResult {
+        guard let url = URL(string: baseURLString + "/api/advisor/nudges") else {
+            throw APIClientError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 35
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        applyAuth(to: &request)
+        request.httpBody = try JSONEncoder().encode(payload)
+
+        let (data, response) = try await session.data(for: request)
+        try validate(response: response, data: data)
+        do {
+            return try JSONDecoder().decode(AdvisorNudgesResult.self, from: data)
+        } catch {
+            throw APIClientError.decoding
+        }
+    }
+
     public func transcribe(
         audio: Data,
         filename: String = "voice.m4a",

@@ -55,7 +55,6 @@ struct HistorySheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
     }
 
     private func statCard(title: String, count: Int, color: Color) -> some View {
