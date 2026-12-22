@@ -29,6 +29,11 @@ final class HourlyNudgeScheduler: ObservableObject {
     }
     private var pendingTappedNudge: (body: String, missionId: String)?
 
+    // Client-side throttle: avoid calling /api/advisor/nudges after every chat message.
+    private static let refreshInterval: TimeInterval = 30 * 60
+    private var lastRefreshKey: String?
+    private var lastRefreshAt: Date?
+
     private init() {
         if UserDefaults.standard.object(forKey: Self.enabledKey) == nil {
             self.isEnabled = true
@@ -96,7 +101,17 @@ final class HourlyNudgeScheduler: ObservableObject {
     ) async {
         guard isEnabled, let mission else {
             await clearAllScheduled()
+            lastRefreshKey = nil
+            lastRefreshAt = nil
             lastStatusNote = mission == nil ? "暂无进行中主线" : "已关闭整点提醒"
+            return
+        }
+
+        // Refresh only when mission / first step / advisor changed, or >30 min since last refresh.
+        let refreshKey = "\(mission.id)|\(mission.firstStep)|\(advisorName)"
+        if refreshKey == lastRefreshKey,
+           let last = lastRefreshAt,
+           Date().timeIntervalSince(last) < Self.refreshInterval {
             return
         }
 
@@ -149,6 +164,8 @@ final class HourlyNudgeScheduler: ObservableObject {
         }
 
         await syncPendingStatus()
+        lastRefreshKey = refreshKey
+        lastRefreshAt = Date()
         lastStatusNote = "已排程 \(scheduledCount) 条本地整点提醒"
     }
 

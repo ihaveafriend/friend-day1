@@ -28,16 +28,19 @@ enum Day1ThemeMode: String, CaseIterable, Identifiable {
 
 enum MorningGold {
     // Adaptive background gradient: warm ivory in light, deep charcoal in dark
-    static let bgTop = Color(lightHex: 0xFAF8F4, darkHex: 0x0D0F14)
-    static let bgBottom = Color(lightHex: 0xF5F2EC, darkHex: 0x12151C)
+    // Light mode: pure crisp white canvas; dark mode unchanged
+    static let bgTop = Color(lightHex: 0xFFFFFF, darkHex: 0x0D0F14)
+    static let bgBottom = Color(lightHex: 0xFFFFFF, darkHex: 0x12151C)
 
     // Surfaces
     static let cardSurface = Color(lightHex: 0xFFFFFF, darkHex: 0x161922)
-    static let cardElevated = Color(lightHex: 0xF3F1EC, darkHex: 0x1E222E)
+    static let cardElevated = Color(lightHex: 0xF4F5F7, darkHex: 0x1E222E)
     static let inputSurface = Color(lightHex: 0xFFFFFF, darkHex: 0x171A24)
-    static let userBubble = Color(lightHex: 0xEFE9DE, darkHex: 0x23201C)
-    static let topIconBg = Color(lightHex: 0xEFECE6, darkHex: 0x1B1E28)
-    static let hairline = Color(lightHex: 0xE8E3D9, darkHex: 0x262A36)
+    static let userBubble = Color(lightHex: 0xFBF1DF, darkHex: 0x23201C)
+    static let advisorBubble = Color(lightHex: 0xFFFFFF, darkHex: 0x1E222E)
+    static let advisorBubbleBorder = Color(lightHex: 0xE6E8EC, darkHex: 0x2C3140)
+    static let topIconBg = Color(lightHex: 0xF1F2F4, darkHex: 0x1B1E28)
+    static let hairline = Color(lightHex: 0xE6E8EC, darkHex: 0x262A36)
 
     // Recommended first capsule tint
     static let recommendBg = Color(lightHex: 0xFAF0DF, darkHex: 0x2B2318)

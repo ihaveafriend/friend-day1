@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -50,6 +52,7 @@ CHAT_SYSTEM_PROMPT = """你是 Friend Day1 的 AI 军师——一个「外松内
 【核心性格：认死理】
 - 如果用户已经有「当前唯一主线」，却突然聊起一个毫不相干的新点子/新坑：笑着但坚定地把他拉回来（比如「新点子先记着不丢，咱先把眼前那一步干完再看新的？」），绝不轻易顺着换主线，此时 suggested_mission 必须为 null。
 - 如果用户说「我暂时还没新想法」或表示卡住/脑子空：绝对不要催逼，先用 2 句轻松的话帮他消化现状、卸下压力，再给 2～3 个极轻的切入胶囊。
+- 区分「不相干的新点子（跑偏）」和「当前主线的真实进展/纠偏」：只有用户聊起和当前主线毫不相干的新点子时，才笑着把他拉回主线；如果用户是在汇报当前主线的进展、或纠正某个细节（例如说「网站已经上线了」「现在要找线上朋友测试」），这绝不是跑偏，要自然地肯定他的进展，顺着推进到下一步。
 - 如果用户目前没有主线，且你们已经聊出一个清晰、具体、今天就能迈出第一步的方向：可以在 suggested_mission 里给出提炼好的主线建议，方便他一键锁定。
 
 【返回格式】
@@ -75,6 +78,11 @@ CHAT_SYSTEM_PROMPT = """你是 Friend Day1 的 AI 军师——一个「外松内
 【quick_options 硬性要求】
 - 严格给 2～3 个选项，每个 label 控制在 6～14 个汉字，一眼就能看懂并点选，绝不要给又长又难权衡的选项。
 - 不要在 quick_options 里放「我暂时还没新想法」（客户端会自动附带这个保底按钮）。
+【事实更新优先（最高优先级）】
+- 永远以用户最新说出的事实为准。上下文里的「今天第一步」只是之前记录的旧计划，可能已经过时。
+- 如果用户说某一步已经做完、已经进入下一阶段（例如「我都网站上线了，现在要找线上朋友测试」），绝对不要再让他回到旧步骤（例如做原型、发邀请邮件给内部同事），要顺着他现在的真实阶段聊下一步。
+- 此时在 suggested_first_step 里返回符合他当前真实阶段的新一步（22字以内），不要返回旧的第一步。
+
 所有内容必须使用简体中文。"""
 
 NUDGES_SYSTEM_PROMPT = """你是 Friend Day1 的「认死理」AI 军师，正在给老板提前生成未来一天的整点轻量本地提醒文案。
@@ -201,7 +209,7 @@ def _resolve_provider_from_params(
         for m in (
             settings.groq_advisor_model,
             settings.groq_advisor_fallback_model,
-            "llama-3.3-70b-versatile",
+            "openai/gpt-oss-20b",
         ):
             m = m.strip()
             if m and m not in fallbacks:
@@ -252,6 +260,9 @@ def _build_system_prompt(req: AdvisorChatRequest) -> str:
         lines.append(
             "硬约束：当前已有进行中的唯一主线，suggested_mission 必须返回 null。"
             "如果用户突然想聊毫不相干的新坑，先笑着把新点子记下，再坚定拉回眼前的「今天第一步」。"
+            "但「今天第一步」是旧记录：如果用户说它已经完成或情况已变（如已上线、要找线上朋友测试），"
+            "必须以用户最新说的事实为准，顺着他的真实进展推进，绝不能让他退回旧步骤，"
+            "并在 suggested_first_step 返回符合当前真实阶段的新一步。"
         )
     else:
         lines.extend([
@@ -550,7 +561,7 @@ async def _call_openai_compatible(
             },
             json=payload,
         )
-        if resp.status_code >= 400 and json_mode:
+        if resp.status_code == 400 and json_mode:
             payload.pop("response_format", None)
             resp = await client.post(
                 f"{base_url.rstrip('/')}/chat/completions",
@@ -674,6 +685,105 @@ async def _call_anthropic(
         return "".join(str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text")
 
 
+# Models that returned 404 (not available): model -> monotonic expiry
+_groq_missing_models: dict[str, float] = {}
+# Models that returned 429: model -> monotonic expiry
+_groq_rate_limited_models: dict[str, float] = {}
+_GROQ_MISSING_TTL = 3600.0
+
+
+def _retry_after_seconds(resp: httpx.Response | None) -> float:
+    if resp is None:
+        return 1.0
+    raw = resp.headers.get("retry-after", "")
+    try:
+        return max(0.2, float(raw))
+    except ValueError:
+        pass
+    for header in ("x-ratelimit-reset-tokens", "x-ratelimit-reset-requests"):
+        val = resp.headers.get(header, "").strip()
+        m = re.fullmatch(r"(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?", val)
+        if val and m:
+            return max(0.2, float(m.group(1) or 0) * 60 + float(m.group(2) or 0))
+    return 1.0
+
+
+async def _call_resolved_model(
+    resolved: ResolvedProvider,
+    model: str,
+    *,
+    system_prompt: str,
+    history: list[dict[str, str]],
+    user_text: str,
+    image_base64: str | None,
+    image_mime_type: str,
+    max_tokens: int,
+) -> str:
+    if resolved.provider == "groq":
+        return await _call_openai_compatible(
+            base_url="https://api.groq.com/openai/v1",
+            api_key=resolved.api_key,
+            model=model,
+            system_prompt=system_prompt,
+            history=history,
+            user_text=user_text,
+            image_base64=None,
+            image_mime_type=image_mime_type,
+            supports_vision=False,
+            json_mode=True,
+            max_tokens=max_tokens,
+        )
+    if resolved.provider == "openai":
+        return await _call_openai_compatible(
+            base_url="https://api.openai.com/v1",
+            api_key=resolved.api_key,
+            model=model,
+            system_prompt=system_prompt,
+            history=history,
+            user_text=user_text,
+            image_base64=image_base64,
+            image_mime_type=image_mime_type,
+            supports_vision=True,
+            json_mode=True,
+            max_tokens=max_tokens,
+        )
+    if resolved.provider == "deepseek":
+        return await _call_openai_compatible(
+            base_url="https://api.deepseek.com/v1",
+            api_key=resolved.api_key,
+            model=model,
+            system_prompt=system_prompt,
+            history=history,
+            user_text=user_text,
+            image_base64=image_base64,
+            image_mime_type=image_mime_type,
+            supports_vision=False,
+            json_mode=True,
+            max_tokens=max_tokens,
+        )
+    if resolved.provider == "gemini":
+        return await _call_gemini(
+            api_key=resolved.api_key,
+            model=model,
+            system_prompt=system_prompt,
+            history=history,
+            user_text=user_text,
+            image_base64=image_base64,
+            image_mime_type=image_mime_type,
+        )
+    if resolved.provider == "anthropic":
+        return await _call_anthropic(
+            api_key=resolved.api_key,
+            model=model,
+            system_prompt=system_prompt,
+            history=history,
+            user_text=user_text,
+            image_base64=image_base64,
+            image_mime_type=image_mime_type,
+        )
+    raise ValueError(f"未知引擎: {resolved.provider}")
+
+
 async def _invoke_provider(
     *,
     resolved: ResolvedProvider,
@@ -686,78 +796,55 @@ async def _invoke_provider(
 ) -> tuple[str, str]:
     last_error: Exception | None = None
     used_model = resolved.models[0]
+    is_groq = resolved.provider == "groq"
 
-    for model in resolved.models:
-        used_model = model
-        try:
-            if resolved.provider == "groq":
-                raw = await _call_openai_compatible(
-                    base_url="https://api.groq.com/openai/v1",
-                    api_key=resolved.api_key,
-                    model=model,
+    models = list(resolved.models)
+    if is_groq:
+        now = time.monotonic()
+        alive = [m for m in models if _groq_missing_models.get(m, 0) <= now]
+        models = alive or models
+        # Prefer models that are not currently rate limited (stable sort keeps priority order)
+        models.sort(key=lambda m: _groq_rate_limited_models.get(m, 0) > now)
+
+    # Up to 2 passes: if every failure was a 429, back off briefly and try once more.
+    for round_idx in range(2):
+        shortest_wait: float | None = None
+        only_rate_limited = True
+        for model in models:
+            used_model = model
+            try:
+                raw = await _call_resolved_model(
+                    resolved,
+                    model,
                     system_prompt=system_prompt,
                     history=history,
                     user_text=user_text,
-                    image_base64=None,
+                    image_base64=image_base64,
                     image_mime_type=image_mime_type,
-                    supports_vision=False,
-                    json_mode=True,
                     max_tokens=max_tokens,
                 )
-            elif resolved.provider == "openai":
-                raw = await _call_openai_compatible(
-                    base_url="https://api.openai.com/v1",
-                    api_key=resolved.api_key,
-                    model=model,
-                    system_prompt=system_prompt,
-                    history=history,
-                    user_text=user_text,
-                    image_base64=image_base64,
-                    image_mime_type=image_mime_type,
-                    supports_vision=True,
-                    json_mode=True,
-                    max_tokens=max_tokens,
-                )
-            elif resolved.provider == "deepseek":
-                raw = await _call_openai_compatible(
-                    base_url="https://api.deepseek.com/v1",
-                    api_key=resolved.api_key,
-                    model=model,
-                    system_prompt=system_prompt,
-                    history=history,
-                    user_text=user_text,
-                    image_base64=image_base64,
-                    image_mime_type=image_mime_type,
-                    supports_vision=False,
-                    json_mode=True,
-                    max_tokens=max_tokens,
-                )
-            elif resolved.provider == "gemini":
-                raw = await _call_gemini(
-                    api_key=resolved.api_key,
-                    model=model,
-                    system_prompt=system_prompt,
-                    history=history,
-                    user_text=user_text,
-                    image_base64=image_base64,
-                    image_mime_type=image_mime_type,
-                )
-            elif resolved.provider == "anthropic":
-                raw = await _call_anthropic(
-                    api_key=resolved.api_key,
-                    model=model,
-                    system_prompt=system_prompt,
-                    history=history,
-                    user_text=user_text,
-                    image_base64=image_base64,
-                    image_mime_type=image_mime_type,
-                )
-            else:
-                raise ValueError(f"未知引擎: {resolved.provider}")
-            return raw, used_model
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Advisor provider=%s model=%s failed: %s", resolved.provider, model, exc)
-            last_error = exc
+                if is_groq:
+                    _groq_rate_limited_models.pop(model, None)
+                return raw, model
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Advisor provider=%s model=%s failed: %s", resolved.provider, model, exc)
+                last_error = exc
+                resp = exc.response if isinstance(exc, httpx.HTTPStatusError) else None
+                status = resp.status_code if resp is not None else None
+                if is_groq and status == 404:
+                    _groq_missing_models[model] = time.monotonic() + _GROQ_MISSING_TTL
+                if status == 429:
+                    wait = _retry_after_seconds(resp)
+                    if is_groq:
+                        _groq_rate_limited_models[model] = time.monotonic() + min(wait, 60.0)
+                    shortest_wait = wait if shortest_wait is None else min(shortest_wait, wait)
+                else:
+                    only_rate_limited = False
+        if not only_rate_limited or shortest_wait is None or round_idx == 1:
+            break
+        if shortest_wait > 6.0:
+            break
+        await asyncio.sleep(shortest_wait + 0.2)
 
     raise RuntimeError(f"军师模型调用失败（{resolved.provider}/{used_model}）：{last_error}") from last_error
 
@@ -825,18 +912,41 @@ async def run_advisor_chat(settings: Settings, req: AdvisorChatRequest) -> Advis
     )
 
 
+NUDGE_CACHE_TTL_SECONDS = 15 * 60
+NUDGE_FALLBACK_COOLDOWN_SECONDS = 120.0
+_nudge_cache: dict[tuple[str, str, str], tuple[float, AdvisorNudgesResponse]] = {}
+
+
 async def run_advisor_nudges(settings: Settings, req: AdvisorNudgesRequest) -> AdvisorNudgesResponse:
     title = req.mission_title.strip()
     if not title:
         raise ValueError("mission_title 不能为空。")
+    advisor_name = req.advisor_name.strip() or "军师"
+    key = (title, req.first_step.strip(), advisor_name)
+    now = time.monotonic()
+    cached = _nudge_cache.get(key)
+    if cached and cached[0] > now:
+        logger.info("Advisor nudges cache hit")
+        return cached[1].model_copy(deep=True)
+    result = await _run_advisor_nudges_uncached(settings, req, title, advisor_name)
+    # LLM results cached 15 min; local fallbacks cached briefly as a cooldown so repeats don't burn quota.
+    ttl = NUDGE_CACHE_TTL_SECONDS if result.provider != "local-fallback" else NUDGE_FALLBACK_COOLDOWN_SECONDS
+    _nudge_cache[key] = (now + ttl, result.model_copy(deep=True))
+    if len(_nudge_cache) > 500:
+        for k in [k for k, v in _nudge_cache.items() if v[0] <= now]:
+            _nudge_cache.pop(k, None)
+    return result
 
+
+async def _run_advisor_nudges_uncached(
+    settings: Settings, req: AdvisorNudgesRequest, title: str, advisor_name: str
+) -> AdvisorNudgesResponse:
     byok = req.byok if isinstance(req.byok, dict) else {}
     custom_provider = req.custom_provider or byok.get("provider") or byok.get("custom_provider")
     custom_api_key = req.custom_api_key or byok.get("api_key") or byok.get("custom_api_key")
     custom_model = req.custom_model or byok.get("model") or byok.get("custom_model")
 
     target_count = max(8, min(req.count, 12))
-    advisor_name = req.advisor_name.strip() or "军师"
 
     try:
         resolved = _resolve_provider_from_params(

@@ -1,6 +1,7 @@
 import FriendDay1Shared
 import PhotosUI
 import SwiftUI
+import UIKit
 
 struct FocusHomeView: View {
     @ObservedObject var viewModel: FocusViewModel
@@ -18,6 +19,7 @@ struct FocusHomeView: View {
     @State private var showAdvisorProfile = false
     @State private var showSettings = false
     @State private var showHistory = false
+    @State private var selectableTextItem: SelectableTextItem?
     @State private var showFinishSheet = false
     @State private var finishIsAbandon = false
     @State private var reviewNote = ""
@@ -80,6 +82,9 @@ struct FocusHomeView: View {
         }
         .sheet(isPresented: $showHistory) {
             HistorySheet(missions: store.historyMissions)
+        }
+        .sheet(item: $selectableTextItem) { item in
+            SelectableTextSheet(text: item.text)
         }
         .sheet(isPresented: $showMissionDrawer) {
             if let mission = store.activeMission {
@@ -327,10 +332,12 @@ struct FocusHomeView: View {
                                     .font(.system(size: 13.5, weight: .bold))
                                     .foregroundStyle(MorningGold.warmWhite)
                                     .lineLimit(1)
+                                    .textSelection(.enabled)
                             }
 
                             Text("下一步：\(mission.firstStep)")
                                 .font(.system(size: 11.5))
+                                .textSelection(.enabled)
                                 .foregroundStyle(mission.firstStepDone ? MorningGold.dimText : MorningGold.mutedText)
                                 .strikethrough(mission.firstStepDone)
                                 .lineLimit(1)
@@ -437,10 +444,7 @@ struct FocusHomeView: View {
         VStack(alignment: .leading, spacing: 14) {
             advisorHeaderLabel
 
-            Text("嗨，有什么想法直接跟我说就行。咱不写大报告、不搞复杂清单，先把今天最顺手的一小步聊出来。")
-                .font(.system(size: 15.5))
-                .foregroundStyle(MorningGold.warmWhite)
-                .lineSpacing(5)
+            advisorBubbleText("嗨，有什么想法直接跟我说就行。咱不写大报告、不搞复杂清单，先把今天最顺手的一小步聊出来。")
 
             if !viewModel.isSending {
                 compactOptionCard(
@@ -483,6 +487,8 @@ struct FocusHomeView: View {
                                     topTrailingRadius: 18
                                 )
                             )
+                            .shadow(color: Color.black.opacity(isEffectiveDark ? 0.30 : 0.08), radius: 6, x: 0, y: 2)
+                            .contextMenu { bubbleMenu(msg.text) }
                     }
                 }
             }
@@ -490,11 +496,7 @@ struct FocusHomeView: View {
             VStack(alignment: .leading, spacing: 8) {
                 advisorHeaderLabel
 
-                Text(msg.text)
-                    .font(.system(size: 15.5))
-                    .foregroundStyle(MorningGold.warmWhite)
-                    .lineSpacing(5)
-                    .fixedSize(horizontal: false, vertical: true)
+                advisorBubbleText(msg.text)
 
                 // Compact Interactive Capsule Option Card ONLY under the latest advisor message
                 if isLatestAssistant && !viewModel.isSending {
@@ -516,6 +518,54 @@ struct FocusHomeView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func advisorBubbleText(_ text: String) -> some View {
+        HStack {
+            Text(text)
+                .font(.system(size: 15.5))
+                .foregroundStyle(MorningGold.warmWhite)
+                .lineSpacing(5)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 15)
+                .padding(.vertical, 10)
+                .background(MorningGold.advisorBubble)
+                .clipShape(
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: 6,
+                        bottomLeadingRadius: 18,
+                        bottomTrailingRadius: 18,
+                        topTrailingRadius: 18
+                    )
+                )
+                .overlay(
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: 6,
+                        bottomLeadingRadius: 18,
+                        bottomTrailingRadius: 18,
+                        topTrailingRadius: 18
+                    )
+                    .stroke(MorningGold.advisorBubbleBorder, lineWidth: 0.8)
+                )
+                .shadow(color: Color.black.opacity(isEffectiveDark ? 0.30 : 0.08), radius: 6, x: 0, y: 2)
+                .contextMenu { bubbleMenu(text) }
+            Spacer(minLength: 40)
+        }
+    }
+
+    @ViewBuilder
+    private func bubbleMenu(_ text: String) -> some View {
+        Button {
+            UIPasteboard.general.string = text
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        } label: {
+            Label("复制", systemImage: "doc.on.doc")
+        }
+        Button {
+            selectableTextItem = SelectableTextItem(text: text)
+        } label: {
+            Label("选择文本", systemImage: "text.cursor")
         }
     }
 
@@ -890,6 +940,7 @@ private struct MissionDrawerSheet: View {
                 Text(mission.title)
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(MorningGold.warmWhite)
+                    .textSelection(.enabled)
 
                 Divider()
                     .overlay(MorningGold.hairline)
@@ -911,6 +962,7 @@ private struct MissionDrawerSheet: View {
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(mission.firstStepDone ? MorningGold.dimText : MorningGold.warmWhite)
                             .strikethrough(mission.firstStepDone)
+                            .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
 
                         Button(action: onEditStep) {
@@ -1011,5 +1063,62 @@ private struct Day1FlowLayout: Layout {
             currentX += size.width + spacing
             lineHeight = max(lineHeight, size.height)
         }
+    }
+}
+
+// MARK: - Long-press "选择文本": free drag-select & copy any substring
+struct SelectableTextItem: Identifiable {
+    let id = UUID()
+    let text: String
+}
+
+struct SelectableTextSheet: View {
+    let text: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            SelectableTextView(text: text)
+                .padding(.horizontal, 12)
+                .background(MorningGold.cardSurface)
+                .navigationTitle("选择文本")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("完成") { dismiss() }
+                    }
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            UIPasteboard.general.string = text
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        } label: {
+                            Label("复制全部", systemImage: "doc.on.doc")
+                        }
+                    }
+                }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+struct SelectableTextView: UIViewRepresentable {
+    let text: String
+
+    func makeUIView(context: Context) -> UITextView {
+        let tv = UITextView()
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.isScrollEnabled = true
+        tv.backgroundColor = .clear
+        tv.font = .systemFont(ofSize: 17)
+        tv.textColor = .label
+        tv.textContainerInset = UIEdgeInsets(top: 12, left: 4, bottom: 12, right: 4)
+        tv.dataDetectorTypes = []
+        tv.text = text
+        return tv
+    }
+
+    func updateUIView(_ uiView: UITextView, context: Context) {
+        if uiView.text != text { uiView.text = text }
     }
 }
