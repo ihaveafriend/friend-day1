@@ -35,6 +35,18 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     groq_asr_model: str = "whisper-large-v3-turbo"
     groq_llm_model: str = "qwen/qwen3.8-27b"
+    groq_advisor_model: str = "openai/gpt-oss-120b"
+    groq_advisor_fallback_model: str = "qwen/qwen3.8-27b"
+
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+    deepseek_api_key: str = ""
+    deepseek_model: str = "deepseek-chat"
+    openai_api_key: str = ""
+    openai_model: str = "gpt-4o-mini"
+    anthropic_api_key: str = ""
+    anthropic_model: str = "claude-3-5-sonnet-latest"
+
     deepgram_api_key: str = ""
     deepgram_asr_model: str = "nova-2"
     bailian_api_key: str = ""

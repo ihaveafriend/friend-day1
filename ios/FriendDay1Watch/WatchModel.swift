@@ -5,9 +5,7 @@ import WidgetKit
 
 @MainActor
 final class WatchModel: NSObject, ObservableObject, WCSessionDelegate {
-    @Published var taskID: String = ""
-    @Published var shortTitle: String = "当前没有待办"
-    @Published var isRecording = false
+    @Published var snapshot: WatchMissionSnapshot = AppGroupStore.shared.watchSnapshot
 
     override init() {
         super.init()
@@ -20,53 +18,45 @@ final class WatchModel: NSObject, ObservableObject, WCSessionDelegate {
     }
 
     func refreshFromStore() {
-        if let task = AppGroupStore.shared.currentTask {
-            taskID = task.id
-            shortTitle = task.shortTitle
-        } else {
-            taskID = ""
-            shortTitle = "当前没有待办"
-        }
+        snapshot = AppGroupStore.shared.watchSnapshot
     }
 
-    func complete() {
-        guard !taskID.isEmpty else { return }
-        AppGroupStore.shared.complete(taskID: taskID)
-        send(["action": "complete", "taskID": taskID])
-        refreshFromStore()
-        WidgetCenterBridge.reload()
-    }
+    func toggleFirstStep() {
+        guard !snapshot.isEmpty else { return }
+        let updated = WatchMissionSnapshot(
+            missionID: snapshot.missionID,
+            title: snapshot.title,
+            firstStep: snapshot.firstStep,
+            firstStepDone: !snapshot.firstStepDone
+        )
+        snapshot = updated
+        AppGroupStore.shared.watchSnapshot = updated
+        WidgetCenter.shared.reloadAllTimelines()
 
-    func startMemory() {
-        isRecording = true
-    }
-
-    func finishMemory(text: String) {
-        isRecording = false
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        AppGroupStore.shared.addMemory(text: trimmed, source: "手表")
-        send(["action": "memory", "text": trimmed])
-    }
-
-    private func send(_ message: [String: Any]) {
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
+        let payload: [String: Any] = ["action": "toggle_first_step", "missionID": updated.missionID]
         if session.isReachable {
-            session.sendMessage(message, replyHandler: { [weak self] reply in
+            session.sendMessage(payload, replyHandler: { [weak self] reply in
                 Task { @MainActor in
                     self?.apply(reply)
                 }
             }, errorHandler: nil)
         } else {
-            session.transferUserInfo(message)
+            session.transferUserInfo(payload)
         }
     }
 
     private func apply(_ payload: [String: Any]) {
-        taskID = payload["taskID"] as? String ?? ""
-        shortTitle = payload["shortTitle"] as? String ?? "当前没有待办"
-        WidgetCenterBridge.reload()
+        let snap = WatchMissionSnapshot(
+            missionID: payload["missionID"] as? String ?? "",
+            title: payload["title"] as? String ?? "",
+            firstStep: payload["firstStep"] as? String ?? "",
+            firstStepDone: payload["firstStepDone"] as? Bool ?? false
+        )
+        snapshot = snap
+        AppGroupStore.shared.watchSnapshot = snap
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
@@ -87,11 +77,5 @@ final class WatchModel: NSObject, ObservableObject, WCSessionDelegate {
         Task { @MainActor in
             self.apply(message)
         }
-    }
-}
-
-enum WidgetCenterBridge {
-    static func reload() {
-        WidgetCenter.shared.reloadAllTimelines()
     }
 }

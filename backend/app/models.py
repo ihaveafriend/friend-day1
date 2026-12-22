@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -180,10 +180,65 @@ class ASRResponse(BaseModel):
     created_memory_id: Optional[str] = None
 
 
+class AdvisorMissionContext(BaseModel):
+    title: str = ""
+    summary: str = ""
+    first_step: str = ""
+    verdict: str = ""
+    fatal_flaw: str = ""
+
+
+class AdvisorHistoryItem(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class AdvisorChatRequest(BaseModel):
+    mode: Literal["evaluate", "coach"] = "evaluate"
+    message: str = ""
+    image_base64: Optional[str] = None
+    image_mime_type: str = "image/jpeg"
+    current_mission: Optional[AdvisorMissionContext] = None
+    history: list[AdvisorHistoryItem] = Field(default_factory=list)
+    custom_provider: Optional[str] = None
+    custom_api_key: Optional[str] = None
+    custom_model: Optional[str] = None
+
+
+class AdvisorEvaluation(BaseModel):
+    verdict: Literal["go", "adjust", "drop"]
+    verdict_label: str
+    summary: str
+    fatal_flaw: str
+    how_to_fix: str
+    suggested_title: str
+    first_step: str
+
+
+class AdvisorChatResponse(BaseModel):
+    mode: Literal["evaluate", "coach"]
+    provider: str
+    model: str
+    reply: str
+    evaluation: Optional[AdvisorEvaluation] = None
+    verdict: Optional[str] = None
+    verdict_label: Optional[str] = None
+    summary: Optional[str] = None
+    fatal_flaw: Optional[str] = None
+    how_to_fix: Optional[str] = None
+    suggested_title: Optional[str] = None
+    first_step: Optional[str] = None
+    next_step: Optional[str] = None
+    vision_supported: bool = False
+    vision_notice: Optional[str] = None
+
+
 class HealthResponse(BaseModel):
     status: str
     version: str
     storage: str
     asr_provider: str
     asr_ready: bool
+    advisor_provider: str = ""
+    advisor_ready: bool = False
     time: str

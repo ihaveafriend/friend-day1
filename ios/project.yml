@@ -12,8 +12,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.3.0"
-    CURRENT_PROJECT_VERSION: "9"
+    MARKETING_VERSION: "0.4.0"
+    CURRENT_PROJECT_VERSION: "10"
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: "35CL48T7Q3"
     CLANG_ENABLE_MODULES: YES
@@ -61,9 +61,6 @@ targets:
     dependencies:
       - target: FriendDay1Shared
         embed: true
-      - target: FriendDay1Keyboard
-        embed: true
-        codeSign: true
       - target: FriendDay1Watch
         embed: true
         codeSign: true
@@ -92,42 +89,6 @@ targets:
     scheme:
       testTargets:
         - FriendDay1Tests
-
-  FriendDay1Keyboard:
-    type: app-extension
-    platform: iOS
-    deploymentTarget: "17.0"
-    sources:
-      - path: FriendDay1Keyboard
-        excludes:
-          - Info.plist
-          - "**/*.entitlements"
-    dependencies:
-      - target: FriendDay1Shared
-        embed: false
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.friendday1.app.keyboard
-        PRODUCT_NAME: FriendDay1Keyboard
-        INFOPLIST_FILE: FriendDay1Keyboard/Info.plist
-        TARGETED_DEVICE_FAMILY: "1"
-        CODE_SIGN_ENTITLEMENTS: FriendDay1Keyboard/FriendDay1Keyboard.entitlements
-        APPLICATION_EXTENSION_API_ONLY: YES
-        LD_RUNPATH_SEARCH_PATHS:
-          - "$(inherited)"
-          - "@executable_path/Frameworks"
-          - "@executable_path/../../Frameworks"
-      configs:
-        Release:
-          CODE_SIGN_STYLE: Manual
-          CODE_SIGN_IDENTITY: Apple Distribution
-          DEVELOPMENT_TEAM: "35CL48T7Q3"
-          PROVISIONING_PROFILE_SPECIFIER: FriendDay1 Keyboard App Store
-    entitlements:
-      path: FriendDay1Keyboard/FriendDay1Keyboard.entitlements
-      properties:
-        com.apple.security.application-groups:
-          - group.com.friendday1.app
 
   FriendDay1Watch:
     type: application
@@ -226,7 +187,6 @@ aggregateTargets:
         basedOnDependencyAnalysis: false
         script: |
           "$SRCROOT/../scripts/verify_app_group.sh" sources
-      # Runs after FriendDay1App (and its embedded keyboard/watch) are fully built and signed.
       - name: Verify signed App Group entitlement (codesign)
         basedOnDependencyAnalysis: false
         script: |
@@ -236,10 +196,10 @@ aggregateTargets:
           for c in "${ARCHIVE_PRODUCTS_PATH:-/nonexistent}/Applications/FriendDay1.app" \
                    "$BUILT_PRODUCTS_DIR/FriendDay1.app" \
                    "${TARGET_BUILD_DIR:-/nonexistent}/FriendDay1.app"; do
-            if [ -d "$c/PlugIns/FriendDay1Keyboard.appex" ]; then APP="$c"; break; fi
+            if [ -d "$c" ]; then APP="$c"; break; fi
           done
           if [ -z "$APP" ]; then
-            echo "error: FriendDay1.app with embedded keyboard not found for signed App Group check"
+            echo "error: FriendDay1.app not found for signed App Group check"
             ls -la "$BUILT_PRODUCTS_DIR" || true
             exit 1
           fi

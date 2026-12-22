@@ -18,8 +18,6 @@
 	<dict>
 		<key>com.friendday1.app</key>
 		<string>FriendDay1 App Store</string>
-		<key>com.friendday1.app.keyboard</key>
-		<string>FriendDay1 Keyboard App Store</string>
 		<key>com.friendday1.app.watchkitapp</key>
 		<string>FriendDay1 Watch App Store</string>
 		<key>com.friendday1.app.watchkitapp.widget</key>

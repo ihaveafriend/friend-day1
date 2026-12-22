@@ -1,8 +1,5 @@
 #!/bin/bash
-# Mandatory App Group gate (runs in CI via XcodeGen postBuildScripts / scheme archive post-action).
-# Usage: verify_app_group.sh sources            -> check .entitlements source files
-#        verify_app_group.sh archive <path.xcarchive>
-#        verify_app_group.sh app <path/FriendDay1.app>
+# Mandatory App Group gate for Friend Day1 v0.4 (standalone App + Watch + WatchWidget).
 set -uo pipefail
 GROUP="group.com.friendday1.app"
 IOS_DIR="$(cd "$(dirname "$0")/../ios" && pwd)"
@@ -10,7 +7,6 @@ fail=0
 
 check_sources() {
   for f in FriendDay1App/FriendDay1App.entitlements \
-           FriendDay1Keyboard/FriendDay1Keyboard.entitlements \
            FriendDay1Watch/FriendDay1Watch.entitlements \
            FriendDay1WatchWidget/FriendDay1WatchWidget.entitlements; do
     echo "== entitlements file: $f =="
@@ -44,7 +40,10 @@ check_app() {
   local app="$1"
   [ -d "$app" ] || { echo "error: app bundle not found: $app"; exit 1; }
   check_bundle "$app"
-  check_bundle "$app/PlugIns/FriendDay1Keyboard.appex"
+  if [ -d "$app/PlugIns/FriendDay1Keyboard.appex" ]; then
+    echo "error: FriendDay1Keyboard.appex must not exist in v0.4+"
+    fail=1
+  fi
   local w="$app/Watch/FriendDay1Watch.app"
   if [ -d "$w" ]; then
     check_bundle "$w"

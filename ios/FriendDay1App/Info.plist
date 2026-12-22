@@ -30,19 +30,15 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>9</string>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>FriendDay1APIToken</key>
 	<string>$(FRIEND_DAY1_API_TOKEN)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Friend Day1 仅在你主动语音速记或语音输入时使用麦克风。</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Friend Day1 使用系统语音识别，把你主动说出的内容转成文字。</string>
-	<key>UIBackgroundModes</key>
-	<array>
-		<string>audio</string>
-	</array>
+	<string>Friend Day1 仅在前台你主动点击录音时使用麦克风，停录后立即释放，绝不后台占用。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Friend Day1 需要访问相册，以便你发送截图或照片给 AI 军师分析。</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

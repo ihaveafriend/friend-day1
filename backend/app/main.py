@@ -6,11 +6,14 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
+from app.advisor import default_advisor_provider, run_advisor_chat
 from app.asr.router import provider_ready, transcribe_audio
 from app.auth import require_token
 from app.config import get_settings
 from app.models import (
     ASRResponse,
+    AdvisorChatRequest,
+    AdvisorChatResponse,
     HealthResponse,
     Memory,
     MemoryCreate,
@@ -40,14 +43,27 @@ def _now() -> str:
 def health() -> HealthResponse:
     settings = get_settings()
     source = get_task_source()
+    advisor_provider, advisor_ready = default_advisor_provider(settings)
     return HealthResponse(
         status="ok",
         version=__version__,
         storage=source.name,
         asr_provider=settings.asr_provider,
         asr_ready=provider_ready(settings),
+        advisor_provider=advisor_provider,
+        advisor_ready=advisor_ready,
         time=_now(),
     )
+
+
+@app.post("/api/advisor/chat", response_model=AdvisorChatResponse, dependencies=[Depends(require_token)])
+async def advisor_chat(payload: AdvisorChatRequest) -> AdvisorChatResponse:
+    try:
+        return await run_advisor_chat(get_settings(), payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @app.get("/api/tasks", response_model=list[Task], dependencies=[Depends(require_token)])
@@ -123,12 +139,11 @@ def delete_memory(memory_id: str) -> dict:
     return {"deleted": True, "id": memory_id}
 
 
-@app.post("/api/asr/transcribe", response_model=ASRResponse, dependencies=[Depends(require_token)])
-async def asr_transcribe(
-    file: UploadFile = File(...),
-    cleanup: bool | None = Form(default=None),
-    detect_intent: bool = Form(default=True),
-    source: str = Form(default="键盘"),
+async def _handle_asr(
+    file: UploadFile,
+    cleanup: bool | None,
+    detect_intent: bool,
+    source: str,
 ) -> ASRResponse:
     audio = await file.read()
     if not audio:
@@ -152,3 +167,23 @@ async def asr_transcribe(
         preview = created.text if len(created.text) <= 28 else created.text[:27] + "…"
         resp.action_summary = f"已存入记忆库：{preview}"
     return resp
+
+
+@app.post("/api/asr/transcribe", response_model=ASRResponse, dependencies=[Depends(require_token)])
+async def asr_transcribe(
+    file: UploadFile = File(...),
+    cleanup: bool | None = Form(default=None),
+    detect_intent: bool = Form(default=False),
+    source: str = Form(default="主App"),
+) -> ASRResponse:
+    return await _handle_asr(file, cleanup, detect_intent, source)
+
+
+@app.post("/api/asr", response_model=ASRResponse, dependencies=[Depends(require_token)])
+async def asr_alias(
+    file: UploadFile = File(...),
+    cleanup: bool | None = Form(default=None),
+    detect_intent: bool = Form(default=False),
+    source: str = Form(default="主App"),
+) -> ASRResponse:
+    return await _handle_asr(file, cleanup, detect_intent, source)

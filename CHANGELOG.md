@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.4.0（2026-12-22）— 纯独立单线程 AI 军师 App
+
+彻底砍掉系统键盘扩展与后台音频保活，重构为纯粹的晨光黑金独立 iPhone App + Apple Watch 伴侣。
+
+### 架构与体验重构
+
+- **彻底移除键盘扩展与后台占麦**：删除 `FriendDay1Keyboard` target、`BackgroundVoiceCoordinator`、`UIBackgroundModes: audio` 及所有 DarwinNotify 键盘 IPC 依赖；仅在前台用户主动点击录音时激活麦克风，停录立即释放 `AVAudioSession`，零后台占麦、零常亮橙点、不发热。
+- **晨光黑金单线程主屏（FocusHomeView）**：全局永远最多锁定 **1 条进行中主线**；顶部展示当前唯一主线、军师定性、可勾选/可编辑的「今天第一步」，以及「干完了，开下一件」与「放弃/复盘」入口。
+- **AI 军师泼冷水评估与主线推进**：
+  - 评估新想法模式（`evaluate`）：强制返回结构化黑金评估卡（靠谱 / 建议调整 / 别做、一句话定性、最大硬伤、怎么改更靠谱、今天第一步），一键「锁定为当前唯一主线」（已有主线时二次确认归档旧主线，严防多线分心）。
+  - 推进当前主线模式（`coach`）：盯紧当前主线拆卡点、推下一步，并支持一键采纳军师给出的新「今天第一步」。
+- **全能输入条**：支持 PhotosPicker 发图、文字输入与大号晨光金麦克风按键（带实时音波与计时，走云端 Groq Whisper 秒转文字）。
+- **纯本地持久化 + 历史战绩**：所有主线与对话记录以 JSON 存本机 Documents 目录，零外部表格依赖；新增历史战绩 Sheet 查看已干完/放弃复盘记录。
+- **设置页与自带 Key**：默认内置 `https://day1.richlife.top`（Groq `openai/gpt-oss-120b`，自动降级 `qwen/qwen3.8-27b`）零配置可用；支持切换自带 Gemini / DeepSeek / OpenAI / Claude API Key（仅存本机 Keychain，云端透传不落盘）并一键测试连通性。
+- **Apple Watch 同步升级**：手表端与表盘组件同步展示「当前唯一主线 + 今天第一步」，支持抬腕打卡。
+
+### 云端后端 v0.4.0
+
+- 新增 `POST /api/advisor/chat`（受 Bearer Token 鉴权保护），支持 `evaluate` / `coach` 双模式、多模型透传与自动降级。
+- 保留 Groq Whisper 语音转写接口（`/api/asr/transcribe` 与 `/api/asr`），`/api/health` 新增军师引擎就绪状态。
+
+### App Store / TestFlight 发布说明
+
+Friend Day1 v0.4.0：彻底告别系统键盘与后台占麦，升级为纯独立晨光黑金单线程 AI 军师 App。支持语音/文字/发图，新想法先泼冷水验靠谱再锁定唯一主线，一路陪你干完。
+
 ## v0.3.0 (2026-12-21)
 - Build 8：修复键盘提示「共享通道不可用」——XcodeGen 在 `entitlements` 只写 `path` 时会把 .entitlements 清空，导致主 App 与键盘签名里缺少 App Group；已在 project.yml 写明 properties，并在归档构建中加入签名后 codesign 校验 App Group 的强制关卡（校验失败则构建失败、不上传）。
 - 键盘原地语音输入 + 边说边出字：主 App 后台音频保活，在任意 App 切出 Friend Day1 键盘直接原地说话，零跳转。
