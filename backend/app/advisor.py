@@ -621,10 +621,18 @@ async def _call_gemini(
             "responseMimeType": "application/json",
         },
     }
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    headers = {"x-goog-api-key": api_key}
+    urls = [f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"]
+    if api_key.startswith("AQ."):
+        urls.append(f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent")
     async with httpx.AsyncClient(timeout=45.0) as client:
-        resp = await client.post(url, params={"key": api_key}, json=payload)
-        resp.raise_for_status()
+        resp = None
+        for idx, url in enumerate(urls):
+            resp = await client.post(url, headers=headers, json=payload)
+            if resp.status_code in (401, 403) and idx + 1 < len(urls):
+                continue
+            resp.raise_for_status()
+            break
         body = resp.json()
         candidates = body.get("candidates") or []
         if not candidates:
