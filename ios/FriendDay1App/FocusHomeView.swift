@@ -440,9 +440,10 @@ struct FocusHomeView: View {
                         }
                     }
 
-                    if viewModel.isSending {
+                    if viewModel.isSending || viewModel.liveStatusText != nil {
                         thinkingRow
                             .id("thinking-indicator")
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
 
                     Color.clear
@@ -460,6 +461,11 @@ struct FocusHomeView: View {
                 }
             }
             .onChange(of: viewModel.isSending) { _, _ in
+                withAnimation(.easeOut(duration: 0.25)) {
+                    proxy.scrollTo("chat-bottom", anchor: .bottom)
+                }
+            }
+            .onChange(of: viewModel.liveStatusText) { _, _ in
                 withAnimation(.easeOut(duration: 0.25)) {
                     proxy.scrollTo("chat-bottom", anchor: .bottom)
                 }
@@ -515,6 +521,10 @@ struct FocusHomeView: View {
                 advisorHeaderLabel
 
                 advisorBubbleText(msg.text)
+
+                if let sources = msg.searchSources, !sources.isEmpty {
+                    SearchSourcesFooter(sources: sources)
+                }
 
                 // Compact Interactive Capsule Option Card ONLY under the latest advisor message
                 // 0.4.3：只有真的有选项 / 主线建议 / 新第一步建议时才出卡片，否则只显示干净气泡。
@@ -716,15 +726,7 @@ struct FocusHomeView: View {
     }
 
     private var thinkingRow: some View {
-        HStack(spacing: 8) {
-            ProgressView()
-                .tint(MorningGold.gold)
-                .scaleEffect(0.8)
-            Text("\(profile.displayName)正在想…")
-                .font(.system(size: 13))
-                .foregroundStyle(MorningGold.mutedText)
-        }
-        .padding(.vertical, 4)
+        LiveWorkingIndicator(text: viewModel.liveStatusText ?? "\(profile.displayName)正在想…")
     }
 
     private func errorBanner(_ message: String) -> some View {
@@ -1144,5 +1146,144 @@ struct SelectableTextView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         if uiView.text != text { uiView.text = text }
+    }
+}
+
+
+// MARK: - v0.5.1 Live working indicator (Grok-Bot-style pulsing icon + live step text)
+
+private struct LiveWorkingIndicator: View {
+    let text: String
+    @State private var pulsing = false
+
+    var body: some View {
+        HStack(spacing: 9) {
+            ZStack {
+                Circle()
+                    .fill(MorningGold.gold.opacity(0.22))
+                    .frame(width: 22, height: 22)
+                    .scaleEffect(pulsing ? 1.25 : 0.8)
+                    .opacity(pulsing ? 0.15 : 0.9)
+                Image(systemName: iconName)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(MorningGold.gold)
+                    .symbolEffectPulse()
+            }
+            .frame(width: 24, height: 24)
+
+            Text(text)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(MorningGold.mutedText)
+                .lineLimit(2)
+                .contentTransition(.opacity)
+                .id(text)
+                .transition(.opacity)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 4)
+        .animation(.easeInOut(duration: 0.25), value: text)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(text)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                pulsing = true
+            }
+        }
+    }
+
+    private var iconName: String {
+        if text.contains("搜索") || text.contains("查到") { return "globe.asia.australia.fill" }
+        if text.contains("记忆") { return "brain.head.profile" }
+        if text.contains("连接") { return "ellipsis" }
+        return "sparkles"
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func symbolEffectPulse() -> some View {
+        if #available(iOS 18.0, *) {
+            self.symbolEffect(.pulse, options: .repeating)
+        } else {
+            self
+        }
+    }
+}
+
+// MARK: - v0.5.1 Collapsible web sources footer
+
+private struct SearchSourcesFooter: View {
+    let sources: [SearchSource]
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("已联网检索 \(sources.count) 条来源")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                }
+                .foregroundStyle(MorningGold.gold)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(MorningGold.gold.opacity(0.10)))
+                .overlay(Capsule().stroke(MorningGold.gold.opacity(0.28), lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(sources.enumerated()), id: \.offset) { index, source in
+                        if let url = URL(string: source.url) {
+                            Link(destination: url) {
+                                sourceRow(index: index, source: source)
+                            }
+                        } else {
+                            sourceRow(index: index, source: source)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(MorningGold.advisorBubble)
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(MorningGold.advisorBubbleBorder, lineWidth: 0.8))
+                )
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .padding(.leading, 2)
+    }
+
+    private func sourceRow(index: Int, source: SearchSource) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text("\(index + 1).")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(MorningGold.mutedText)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(source.title)
+                    .font(.system(size: 13))
+                    .foregroundStyle(MorningGold.warmWhite)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                if !source.host.isEmpty {
+                    Text(source.host)
+                        .font(.system(size: 11))
+                        .foregroundStyle(MorningGold.mutedText)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            Image(systemName: "arrow.up.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(MorningGold.mutedText)
+        }
     }
 }

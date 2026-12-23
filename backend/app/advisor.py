@@ -6,7 +6,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 import httpx
 
@@ -29,7 +29,7 @@ from app.models import (
     SuggestedMission,
     VALID_MEMORY_CATEGORIES,
 )
-from app.web_search import search_web_snippets, should_search_web
+from app.web_search import build_search_query, search_web_snippets, should_search_web
 
 logger = logging.getLogger(__name__)
 
@@ -275,6 +275,8 @@ def _build_system_prompt(
     knowledge_hits: list[Any] | None = None,
     intel_hits: list[IntelItem] | None = None,
     web_snippets: list[dict[str, str]] | None = None,
+    search_attempted: bool = False,
+    searched_query: str = "",
 ) -> str:
     advisor_name = (req.advisor_name or "").strip() or "军师"
     lines = [
@@ -325,9 +327,33 @@ def _build_system_prompt(
             lines.append(f"- [{it.topic}] {it.title}：{it.body[:140]}")
 
     if web_snippets:
-        lines.extend(["", "【实时联网搜索结果（引用时只说里面有的真实信息）】"])
-        for s in web_snippets[:3]:
-            lines.append(f"- {s['title']} | {s['snippet'][:160]} ({s['url']})")
+        lines.extend([
+            "",
+            f"【实时联网搜索结果：刚刚已为你联网检索「{searched_query}」，共 {len(web_snippets)} 条。引用时只说里面有的真实信息】",
+        ])
+        for i, s in enumerate(web_snippets[:5], 1):
+            lines.append(f"{i}. {s['title']} | {s['snippet'][:180]} ({s['url']})")
+        lines.extend([
+            "",
+            "【联网结果使用规则（铁律）】搜索已经在本轮回复之前完成了。必须在这一条回复里直接给出查到的真实发现（具体案例、数字、方向），"
+            "并用大白话点出 1～3 个来源名称（如「据澎湃新闻」「据 36 氪报道」）。"
+            "要把查到的 2～3 个具体发现直接讲出来（方向、案例、数字），不要只说「我查过了」然后把问题又抛回去；"
+            "不要提「系统」「后台」「被你抓包」这类说法，就像你自己刚查完一样自然地说出发现。"
+            "绝对禁止说「稍等我去查」「你等我几秒」「我这就去网上查」「稍后告诉你」之类的拖延话——你没有之后再去查的机会。",
+        ])
+    elif search_attempted:
+        lines.extend([
+            "",
+            f"【实时联网搜索：刚刚已联网检索「{searched_query}」，但没有拿到有效结果】",
+            "必须在这一条回复里如实告诉老板「刚才我联网检索了一轮但没拿到有效结果」，然后基于已有的实战知识库和经验继续聊；"
+            "绝对禁止说「稍等我去查」「你等我几秒」「我这就去网上查」之类假装之后再去查的话。",
+        ])
+    else:
+        lines.extend([
+            "",
+            "【联网能力说明】本轮没有联网检索。绝对禁止说「稍等我去查」「你等我几秒」「我这就去网上查」「我去搜搜看」之类的话，"
+            "因为你无法在回复之后再去搜索；直接基于已有信息回答，或坦诚说明这是基于已有经验的判断。",
+        ])
 
     if _is_digest_message(req.message):
         lines.extend([
@@ -903,13 +929,106 @@ async def _invoke_provider(
             break
         await asyncio.sleep(shortest_wait + 0.2)
 
+    # v0.5.1: transient Gemini 5xx → brief retry, then fall back to the server Groq key so the user still gets an answer.
+    status = None
+    if isinstance(last_error, httpx.HTTPStatusError):
+        status = last_error.response.status_code
+    if resolved.provider == "gemini" and status is not None and status >= 500:
+        await asyncio.sleep(0.8)
+        try:
+            raw = await _call_resolved_model(
+                resolved,
+                used_model,
+                system_prompt=system_prompt,
+                history=history,
+                user_text=user_text,
+                image_base64=image_base64,
+                image_mime_type=image_mime_type,
+                max_tokens=max_tokens,
+            )
+            return raw, used_model
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Gemini retry after 5xx failed: %s", exc)
+            last_error = exc
+        try:
+            from app.config import get_settings
+
+            groq_key = get_settings().groq_api_key.strip()
+        except Exception:  # noqa: BLE001
+            groq_key = ""
+        if groq_key and not image_base64:
+            logger.warning("Gemini unavailable, falling back to Groq for advisor chat")
+            fallback = _resolve_provider_from_params_groq(groq_key)
+            return await _invoke_provider(
+                resolved=fallback,
+                system_prompt=system_prompt,
+                history=history,
+                user_text=user_text,
+                max_tokens=max_tokens,
+            )
+
     raise RuntimeError(f"军师模型调用失败（{resolved.provider}/{used_model}）：{last_error}") from last_error
 
 
+def _resolve_provider_from_params_groq(groq_key: str) -> ResolvedProvider:
+    from app.config import get_settings
 
-async def run_advisor_chat(settings: Settings, req: AdvisorChatRequest) -> AdvisorChatResponse:
+    st = get_settings()
+    models: list[str] = []
+    for m in (st.groq_advisor_model, st.groq_advisor_fallback_model, "openai/gpt-oss-20b"):
+        m = m.strip()
+        if m and m not in models:
+            models.append(m)
+    return ResolvedProvider(provider="groq", api_key=groq_key, models=tuple(models), supports_vision=False)
+
+
+
+ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
+
+_BLUFF_SENTENCE = re.compile(
+    r"[^。！？!?\n]*(稍等|等我|等一下|等等我|我这就去|我去网上|我去查|我去搜|我先去查|我先去搜|稍后(告诉|给|再)|待会(告诉|给)|一会儿(告诉|给)|马上(去查|去搜|回来告诉))[^。！？!?\n]*[。！？!?]?"
+)
+
+
+def _strip_search_bluff(reply: str, *, searched: bool, sources: list[dict[str, str]]) -> str:
+    """Remove any 'wait while I go search' placeholder sentences from the reply."""
+    if not _BLUFF_SENTENCE.search(reply):
+        return reply
+    cleaned = _BLUFF_SENTENCE.sub("", reply)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    if sources:
+        findings = "；".join(
+            f"{s['title'].strip()}" + (f"（{s['snippet'].strip()[:60]}）" if s.get("snippet") else "")
+            for s in sources[:3]
+        )
+        tail = f"我刚刚已经联网查了一轮，查到 {len(sources)} 条资料：{findings}。"
+    elif searched:
+        tail = "刚才我联网检索了一轮但没拿到有效结果，先按我已有的经验跟你聊。"
+    else:
+        tail = ""
+    if not cleaned:
+        return tail or "我直接说我的判断："
+    return f"{cleaned}\n\n{tail}".strip() if tail else cleaned
+
+
+async def run_advisor_chat(
+    settings: Settings,
+    req: AdvisorChatRequest,
+    progress: ProgressCallback | None = None,
+) -> AdvisorChatResponse:
     if not req.message.strip() and not req.image_base64:
         raise ValueError("请输入内容或选择图片后再发送。")
+
+    steps: list[dict[str, Any]] = []
+
+    async def emit(stage: str, text: str, **extra: Any) -> None:
+        event = {"type": "status", "stage": stage, "text": text, **extra}
+        steps.append(event)
+        if progress is not None:
+            try:
+                await progress(event)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("progress callback failed: %s", exc)
 
     resolved = resolve_provider(settings, req)
     vision_notice: str | None = None
@@ -917,15 +1036,42 @@ async def run_advisor_chat(settings: Settings, req: AdvisorChatRequest) -> Advis
         vision_notice = GROQ_VISION_NOTICE
 
     # Load Coach Agent context (memories + knowledge + intel + optional live web search)
+    await emit("memory", "正在读取长期记忆与实战库…")
     store = get_agent_store()
     memories = store.list_memories(active_only=True)
     mission = req.resolved_mission()
     search_query = f"{req.message.strip()} {mission.title if mission else ''}".strip()
     knowledge_hits = store.search_relevant_knowledge(search_query, limit=3)
     intel_hits = store.list_intel(limit=2)
+
     web_snippets: list[dict[str, str]] = []
-    if should_search_web(req.message):
-        web_snippets = await search_web_snippets(req.message.strip(), limit=3, timeout=5.0)
+    search_attempted = False
+    searched_query = ""
+    if should_search_web(req.message, req.history):
+        search_attempted = True
+        searched_query = build_search_query(
+            req.message, req.history, mission.title if mission else ""
+        )
+        await emit("search", f"正在联网搜索「{searched_query}」…", query=searched_query)
+        try:
+            web_snippets = await search_web_snippets(searched_query, limit=5, timeout=6.0)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live web search failed: %s", exc)
+            web_snippets = []
+        if web_snippets:
+            await emit(
+                "search_done",
+                f"已查到 {len(web_snippets)} 条最新资料，正在结合你的情况分析…",
+                source_count=len(web_snippets),
+            )
+        else:
+            await emit(
+                "search_done",
+                "联网检索暂未拿到有效结果，正在结合已有经验分析…",
+                source_count=0,
+            )
+    else:
+        await emit("thinking", "正在结合你的情况思考…")
 
     system_prompt = _build_system_prompt(
         req,
@@ -933,6 +1079,8 @@ async def run_advisor_chat(settings: Settings, req: AdvisorChatRequest) -> Advis
         knowledge_hits=knowledge_hits,
         intel_hits=intel_hits,
         web_snippets=web_snippets,
+        search_attempted=search_attempted,
+        searched_query=searched_query,
     )
     history = [{"role": item.role, "content": item.content} for item in req.history]
 
@@ -955,6 +1103,7 @@ async def run_advisor_chat(settings: Settings, req: AdvisorChatRequest) -> Advis
         new_memories,
         new_small_task,
     ) = _parse_chat_response(raw_output, req)
+    reply = _strip_search_bluff(reply, searched=search_attempted, sources=web_snippets)
     if vision_notice and vision_notice not in reply:
         reply = f"{vision_notice}\n\n{reply}"
 
@@ -1008,6 +1157,13 @@ async def run_advisor_chat(settings: Settings, req: AdvisorChatRequest) -> Advis
         next_step=suggested_first_step,
         vision_supported=resolved.supports_vision,
         vision_notice=vision_notice,
+        search_sources=[
+            {"title": s.get("title", ""), "url": s.get("url", ""), "snippet": s.get("snippet", "")}
+            for s in web_snippets
+        ],
+        searched_query=searched_query,
+        searched=search_attempted,
+        steps=[{"stage": e["stage"], "text": e["text"]} for e in steps],
     )
 
 

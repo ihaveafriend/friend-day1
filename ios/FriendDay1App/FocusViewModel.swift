@@ -10,6 +10,8 @@ final class FocusViewModel: ObservableObject {
     @Published var isSending = false
     @Published var isTranscribing = false
     @Published var errorMessage: String?
+    /// v0.5.1: live working status shown under the latest message while the advisor is working.
+    @Published var liveStatusText: String?
 
     @Published var pendingLockMission: SuggestedMissionItem?
     @Published var showReplaceMissionConfirm = false
@@ -119,7 +121,11 @@ final class FocusViewModel: ObservableObject {
         store.appendMessage(userMsg)
 
         isSending = true
-        defer { isSending = false }
+        liveStatusText = "正在连接\(profile.displayName)…"
+        defer {
+            isSending = false
+            liveStatusText = nil
+        }
 
         let recentHistory = store.displayedMessages
             .dropLast()
@@ -153,7 +159,13 @@ final class FocusViewModel: ObservableObject {
         )
 
         do {
-            let result = try await APIClient.shared.advisorChat(payload)
+            let result = try await APIClient.shared.advisorChatStreaming(payload) { [weak self] text in
+                guard let self, self.isSending else { return }
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    self.liveStatusText = text
+                }
+            }
+            liveStatusText = nil
             // 0.4.3：服务端没给选项就保持为空，不再注入默认选项卡片。
             let options = result.quickOptions ?? []
             let cardPrompt = options.isEmpty ? "" : (result.cardPrompt ?? "")
@@ -170,7 +182,8 @@ final class FocusViewModel: ObservableObject {
                 suggestedMission: result.suggestedMission,
                 provider: result.provider,
                 model: result.model,
-                visionNotice: result.visionNotice
+                visionNotice: result.visionNotice,
+                searchSources: (result.searchSources?.isEmpty == false) ? result.searchSources : nil
             )
             store.appendMessage(assistantMsg)
 

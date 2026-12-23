@@ -183,6 +183,8 @@ public struct AdvisorMessage: Identifiable, Codable, Equatable, Sendable {
     public let provider: String?
     public let model: String?
     public let visionNotice: String?
+    /// v0.5.1: real web sources the advisor consulted for this reply (optional, nil for older stored messages).
+    public let searchSources: [SearchSource]?
     public let createdAt: Date
 
     public init(
@@ -201,6 +203,7 @@ public struct AdvisorMessage: Identifiable, Codable, Equatable, Sendable {
         provider: String? = nil,
         model: String? = nil,
         visionNotice: String? = nil,
+        searchSources: [SearchSource]? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -218,6 +221,7 @@ public struct AdvisorMessage: Identifiable, Codable, Equatable, Sendable {
         self.provider = provider
         self.model = model
         self.visionNotice = visionNotice
+        self.searchSources = searchSources
         self.createdAt = createdAt
     }
 
@@ -391,6 +395,24 @@ public struct AdvisorChatPayload: Encodable, Sendable {
     }
 }
 
+public struct SearchSource: Codable, Equatable, Sendable, Identifiable {
+    public let title: String
+    public let url: String
+    public let snippet: String?
+
+    public var id: String { url + "|" + title }
+
+    public init(title: String, url: String, snippet: String? = nil) {
+        self.title = title
+        self.url = url
+        self.snippet = snippet
+    }
+
+    public var host: String {
+        URL(string: url)?.host?.replacingOccurrences(of: "www.", with: "") ?? ""
+    }
+}
+
 public struct AdvisorChatResult: Decodable, Sendable {
     public let mode: String
     public let provider: String
@@ -404,6 +426,8 @@ public struct AdvisorChatResult: Decodable, Sendable {
     public let nextStep: String?
     public let visionSupported: Bool
     public let visionNotice: String?
+    public let searchSources: [SearchSource]?
+    public let searchedQuery: String?
 
     enum CodingKeys: String, CodingKey {
         case mode
@@ -418,6 +442,8 @@ public struct AdvisorChatResult: Decodable, Sendable {
         case nextStep = "next_step"
         case visionSupported = "vision_supported"
         case visionNotice = "vision_notice"
+        case searchSources = "search_sources"
+        case searchedQuery = "searched_query"
     }
 }
 

@@ -354,6 +354,11 @@ class AdvisorChatResponse(BaseModel):
     next_step: Optional[str] = None
     vision_supported: bool = False
     vision_notice: Optional[str] = None
+    # v0.5.1: live web search proof + progress steps
+    search_sources: list[dict[str, str]] = Field(default_factory=list)
+    searched_query: str = ""
+    searched: bool = False
+    steps: list[dict[str, str]] = Field(default_factory=list)
 
 
 class AdvisorNudgesRequest(BaseModel):

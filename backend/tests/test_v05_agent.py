@@ -6,7 +6,7 @@ import json
 def test_health_reports_v050(client):
     resp = client.get("/health")
     assert resp.status_code == 200
-    assert resp.json()["version"] == "0.5.0"
+    assert resp.json()["version"] == "0.5.1"
 
 
 def test_v05_memories_crud_slim_and_batch_delete(client):

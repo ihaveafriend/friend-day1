@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -7,7 +10,10 @@ from typing import Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
+
+logger = logging.getLogger(__name__)
 
 from app import __version__
 from app.advisor import (
@@ -103,6 +109,55 @@ async def advisor_chat(payload: AdvisorChatRequest) -> AdvisorChatResponse:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/advisor/chat/stream", dependencies=[Depends(require_token)])
+async def advisor_chat_stream(payload: AdvisorChatRequest) -> StreamingResponse:
+    """v0.5.1: Server-Sent Events stream of real progress stages, ending with the full chat payload."""
+    queue: asyncio.Queue[dict | None] = asyncio.Queue()
+
+    async def progress(event: dict) -> None:
+        await queue.put(event)
+
+    async def runner() -> None:
+        try:
+            result = await run_advisor_chat(get_settings(), payload, progress=progress)
+            await queue.put({"type": "done", "payload": result.model_dump(mode="json")})
+        except ValueError as exc:
+            await queue.put({"type": "error", "status": 400, "detail": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("advisor stream failed: %s", exc)
+            await queue.put({"type": "error", "status": 502, "detail": str(exc)})
+        finally:
+            await queue.put(None)
+
+    async def event_stream():
+        task = asyncio.create_task(runner())
+        # Open the stream immediately so the client sees activity right away.
+        yield ": connected\n\n"
+        try:
+            while True:
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=15)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if item is None:
+                    break
+                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+        finally:
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 @app.post("/api/advisor/nudges", response_model=AdvisorNudgesResponse, dependencies=[Depends(require_token)])

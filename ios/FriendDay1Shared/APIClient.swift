@@ -72,6 +72,90 @@ public final class APIClient: @unchecked Sendable {
     }
 
 
+    // MARK: - v0.5.1 streaming advisor chat (SSE)
+
+    private struct AdvisorStreamEvent: Decodable {
+        let type: String
+        let stage: String?
+        let text: String?
+        let payload: AdvisorChatResult?
+        let detail: String?
+    }
+
+    /// Streams `POST /api/advisor/chat/stream`, calling `onStatus` on the main actor for every live
+    /// status event. Falls back to the classic `POST /api/advisor/chat` if streaming is unavailable.
+    public func advisorChatStreaming(
+        _ payload: AdvisorChatPayload,
+        onStatus: @escaping @MainActor (String) -> Void
+    ) async throws -> AdvisorChatResult {
+        #if canImport(FoundationNetworking)
+        return try await advisorChat(payload)
+        #else
+        do {
+            if let result = try await streamAdvisorChat(payload, onStatus: onStatus) {
+                return result
+            }
+        } catch let error as APIClientError {
+            if case .badStatus(let code, _) = error, code == 401 || code == 400 {
+                throw error
+            }
+        } catch {
+            // network hiccup on the stream: fall through to the non-streaming endpoint
+        }
+        await onStatus("正在整理回答…")
+        return try await advisorChat(payload)
+        #endif
+    }
+
+    #if !canImport(FoundationNetworking)
+    private func streamAdvisorChat(
+        _ payload: AdvisorChatPayload,
+        onStatus: @escaping @MainActor (String) -> Void
+    ) async throws -> AdvisorChatResult? {
+        guard let url = URL(string: baseURLString + "/api/advisor/chat/stream") else {
+            throw APIClientError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 90
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        applyAuth(to: &request)
+        request.httpBody = try JSONEncoder().encode(payload)
+
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIClientError.decoding }
+        guard (200..<300).contains(http.statusCode) else {
+            throw APIClientError.badStatus(http.statusCode, "")
+        }
+        let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        guard contentType.contains("text/event-stream") else { return nil }
+
+        let decoder = JSONDecoder()
+        for try await line in bytes.lines {
+            guard line.hasPrefix("data:") else { continue }
+            let jsonText = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            guard let data = jsonText.data(using: .utf8),
+                  let event = try? decoder.decode(AdvisorStreamEvent.self, from: data) else { continue }
+            switch event.type {
+            case "status":
+                if let text = event.text, !text.isEmpty {
+                    await onStatus(text)
+                }
+            case "done":
+                if let result = event.payload { return result }
+                throw APIClientError.decoding
+            case "error":
+                throw APIClientError.badStatus(502, event.detail ?? "军师暂时没能回答")
+            default:
+                continue
+            }
+        }
+        return nil
+    }
+    #endif
+
     public func advisorNudges(_ payload: AdvisorNudgesPayload) async throws -> AdvisorNudgesResult {
         guard let url = URL(string: baseURLString + "/api/advisor/nudges") else {
             throw APIClientError.invalidURL
