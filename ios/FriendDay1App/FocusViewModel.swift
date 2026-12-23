@@ -154,11 +154,9 @@ final class FocusViewModel: ObservableObject {
 
         do {
             let result = try await APIClient.shared.advisorChat(payload)
-            let fallbackOptions = Self.defaultOptions(hasMission: store.activeMission != nil)
-            let options = (result.quickOptions?.isEmpty == false) ? result.quickOptions! : fallbackOptions
-            let cardPrompt = (result.cardPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-                ? result.cardPrompt!
-                : (store.activeMission != nil ? "下一步先动哪一块？" : "想先切哪个方向？")
+            // 0.4.3：服务端没给选项就保持为空，不再注入默认选项卡片。
+            let options = result.quickOptions ?? []
+            let cardPrompt = options.isEmpty ? "" : (result.cardPrompt ?? "")
 
             let assistantMsg = AdvisorMessage(
                 role: "assistant",
@@ -241,12 +239,8 @@ final class FocusViewModel: ObservableObject {
             role: "assistant",
             mode: store.activeMission != nil ? .coach : .evaluate,
             text: trimmed,
-            cardPrompt: "这会儿进展怎么样？",
-            quickOptions: [
-                QuickOptionItem(label: "刚开始做", prompt: "我刚开始做今天这一步了，正准备推进", kind: "step"),
-                QuickOptionItem(label: "有点卡住了", prompt: "我推进的时候有点卡住了，帮我拆一下", kind: "step"),
-                QuickOptionItem(label: "刚做完一小步", prompt: "我刚做完一小步，帮你汇报一下进度", kind: "step"),
-            ],
+            cardPrompt: "",
+            quickOptions: [],
             isNudge: true
         )
         store.appendMessage(msg)

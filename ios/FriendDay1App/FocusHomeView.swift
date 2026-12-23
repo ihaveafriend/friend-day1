@@ -19,6 +19,7 @@ struct FocusHomeView: View {
     @State private var showAdvisorProfile = false
     @State private var showSettings = false
     @State private var showHistory = false
+    @State private var showWorkbench = false
     @State private var selectableTextItem: SelectableTextItem?
     @State private var showFinishSheet = false
     @State private var finishIsAbandon = false
@@ -82,6 +83,32 @@ struct FocusHomeView: View {
         }
         .sheet(isPresented: $showHistory) {
             HistorySheet(missions: store.historyMissions)
+        }
+        .sheet(isPresented: $showWorkbench) {
+            WorkbenchDrawerSheet(
+                store: store,
+                onEditStep: {
+                    if let m = store.activeMission {
+                        editingStepText = m.firstStep
+                        showEditStepAlert = true
+                    }
+                },
+                onCompleteMission: {
+                    finishIsAbandon = false
+                    reviewNote = ""
+                    showFinishSheet = true
+                },
+                onAbandonMission: {
+                    finishIsAbandon = true
+                    reviewNote = ""
+                    showFinishSheet = true
+                },
+                onOpenHistory: {
+                    showHistory = true
+                }
+            )
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(item: $selectableTextItem) { item in
             SelectableTextSheet(text: item.text)
@@ -158,16 +185,16 @@ struct FocusHomeView: View {
             // Left & Right controls
             HStack {
                 Button {
-                    showHistory = true
+                    showWorkbench = true
                 } label: {
-                    Image(systemName: "clock.arrow.circlepath")
+                    Image(systemName: "square.grid.2x2")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(MorningGold.mutedText)
                         .frame(width: 34, height: 34)
                         .background(MorningGold.topIconBg)
                         .clipShape(Circle())
                 }
-                .accessibilityLabel("历史战绩")
+                .accessibilityLabel("工作台")
 
                 Spacer()
 
@@ -444,16 +471,7 @@ struct FocusHomeView: View {
         VStack(alignment: .leading, spacing: 14) {
             advisorHeaderLabel
 
-            advisorBubbleText("嗨，有什么想法直接跟我说就行。咱不写大报告、不搞复杂清单，先把今天最顺手的一小步聊出来。")
-
-            if !viewModel.isSending {
-                compactOptionCard(
-                    prompt: "想从哪儿聊起？",
-                    options: FocusViewModel.defaultOptions(hasMission: store.activeMission != nil),
-                    suggestedMission: nil,
-                    suggestedFirstStep: nil
-                )
-            }
+            advisorBubbleText("嗨，过来啦～今天想聊点什么？随便说说就行，我在这儿。")
         }
         .padding(.top, 8)
     }
@@ -499,22 +517,28 @@ struct FocusHomeView: View {
                 advisorBubbleText(msg.text)
 
                 // Compact Interactive Capsule Option Card ONLY under the latest advisor message
-                if isLatestAssistant && !viewModel.isSending {
-                    let options = (msg.quickOptions?.isEmpty == false)
-                        ? msg.quickOptions!
-                        : FocusViewModel.defaultOptions(hasMission: store.activeMission != nil)
-                    let prompt = (msg.cardPrompt?.isEmpty == false)
-                        ? msg.cardPrompt!
-                        : (store.activeMission != nil ? "下一步先动哪一块？" : "想先切哪个方向？")
+                // 0.4.3：只有真的有选项 / 主线建议 / 新第一步建议时才出卡片，否则只显示干净气泡。
+                if isLatestAssistant && !viewModel.isSending && msg.isNudge != true {
+                    let options = msg.quickOptions ?? []
+                    let sm = store.activeMission == nil ? msg.suggestedMission : nil
+                    let stepCandidate = store.activeMission != nil ? msg.suggestedFirstStep : nil
+                    let step: String? = {
+                        guard let s = stepCandidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !s.isEmpty, s != store.activeMission?.firstStep else { return nil }
+                        return s
+                    }()
+                    let prompt = (msg.cardPrompt?.isEmpty == false) ? msg.cardPrompt! : "要不要定一下？"
 
-                    compactOptionCard(
-                        prompt: prompt,
-                        options: options,
-                        suggestedMission: store.activeMission == nil ? msg.suggestedMission : nil,
-                        suggestedFirstStep: store.activeMission != nil ? (msg.suggestedFirstStep ?? msg.nextStep) : nil
-                    )
-                    .padding(.top, 4)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    if !options.isEmpty || sm != nil || step != nil {
+                        compactOptionCard(
+                            prompt: prompt,
+                            options: options,
+                            suggestedMission: sm,
+                            suggestedFirstStep: step
+                        )
+                        .padding(.top, 4)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

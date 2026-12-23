@@ -62,7 +62,7 @@ public enum AdvisorProviderOption: String, Codable, CaseIterable, Identifiable, 
     public var defaultModelPlaceholder: String {
         switch self {
         case .builtin: return "自动选择（当前 Groq）"
-        case .gemini: return "gemini-2.5-flash"
+        case .gemini: return "gemini-3.5-flash-lite"
         case .deepseek: return "deepseek-chat"
         case .openai: return "gpt-4o-mini"
         case .anthropic: return "claude-3-5-sonnet-latest"
@@ -498,5 +498,121 @@ public struct BackendHealth: Decodable, Sendable {
         case advisorProvider = "advisor_provider"
         case advisorReady = "advisor_ready"
         case time
+    }
+}
+
+
+// MARK: - v0.5 Personal Coach Agent Models
+
+public struct AgentMemoryItem: Codable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public let category: String
+    public let fact: String
+    public let status: String
+    public let createdAt: String
+    public let updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case category
+        case fact
+        case status
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+
+    public init(id: String, category: String, fact: String, status: String = "active", createdAt: String = "", updatedAt: String = "") {
+        self.id = id
+        self.category = category
+        self.fact = fact
+        self.status = status
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct AgentMemorySlimCandidate: Codable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public let category: String
+    public let fact: String
+    public let reason: String
+
+    public init(id: String, category: String, fact: String, reason: String) {
+        self.id = id
+        self.category = category
+        self.fact = fact
+        self.reason = reason
+    }
+}
+
+public struct AgentMemorySlimResponse: Codable, Equatable, Sendable {
+    public let candidates: [AgentMemorySlimCandidate]
+    public let totalChecked: Int
+
+    enum CodingKeys: String, CodingKey {
+        case candidates
+        case totalChecked = "total_checked"
+    }
+}
+
+public struct SmallTaskItem: Codable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let done: Bool
+    public let createdAt: String
+    public let doneAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case done
+        case createdAt = "created_at"
+        case doneAt = "done_at"
+    }
+}
+
+public struct KnowledgeArticle: Codable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public let category: String
+    public let subTopic: String
+    public let tier: String
+    public let title: String
+    public let summary: String
+    public let fullText: String
+    public let images: [String]
+    public let sourceUrl: String
+    public let createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case category
+        case subTopic = "sub_topic"
+        case tier
+        case title
+        case summary
+        case fullText = "full_text"
+        case images
+        case sourceUrl = "source_url"
+        case createdAt = "created_at"
+    }
+}
+
+public struct IntelEntry: Codable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public let topic: String
+    public let title: String
+    public let body: String
+    public let sourceUrl: String
+    public let createdAt: String
+    public let isRead: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case topic
+        case title
+        case body
+        case sourceUrl = "source_url"
+        case createdAt = "created_at"
+        case isRead = "is_read"
     }
 }

@@ -5,4 +5,4 @@ def test_health(client):
         payload = response.json()
         assert payload["status"] == "ok"
         assert payload["storage"] == "sqlite"
-        assert payload["version"] == "0.4.1"
+        assert payload["version"] == "0.5.0"

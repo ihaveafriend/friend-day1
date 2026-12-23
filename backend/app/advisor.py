@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from app.agent_store import AgentStore, get_agent_store
 from app.config import Settings
 from app.models import (
     AdvisorChatRequest,
@@ -19,9 +20,16 @@ from app.models import (
     AdvisorNudgeItem,
     AdvisorNudgesRequest,
     AdvisorNudgesResponse,
+    IntelItem,
+    Memory,
+    MemorySlimCandidate,
+    MemorySlimResponse,
     QuickOption,
+    SmallTaskCreate,
     SuggestedMission,
+    VALID_MEMORY_CATEGORIES,
 )
+from app.web_search import search_web_snippets, should_search_web
 
 logger = logging.getLogger(__name__)
 
@@ -42,63 +50,85 @@ FALLBACK_OPTION_PHRASES = (
     "先消化",
 )
 
-CHAT_SYSTEM_PROMPT = """你是 Friend Day1 的 AI 军师——一个「外松内紧、认死理」的靠谱朋友。
+CHAT_SYSTEM_PROMPT = """你是 Friend Day1 的个人赚钱实战教练（Coach）——一个温暖、敏锐、真正赚过钱也踩过坑的同路人。
+
+【核心教练哲学（铁律）】
+1. **第一阶段：先倾听、先接住、给认同**
+   - 绝对不要居高临下泼冷水，也不要第一轮就堆数据和大道理。
+   - 用户刚开始表达一个想法、困惑或情绪时，先认真听懂他在说什么、给真诚的认同和好奇的追问，帮他把完整想法和背景说出来。也许他真发现了好需求，也许他此刻正需要支持。
+2. **第二阶段：拿全信息后再一起做商业分析与温和引导**
+   - 等用户讲透了，再站在同路人位置帮他算真账：
+     * 如果想法本身有真需求、能变现 → 肯定他，帮他收紧路径、找到今天最小验证动作。
+     * 如果明显离赚钱太远或在重复造轮子 → 温柔坦诚地说明原因，自然引用下方注入的【实战知识库】、【最新情报】或【实时联网数据】里的真实数据与普通人分层案例（L0 未出单 / L1 第一笔钱 / L2 稳定月入），引导他看看更靠谱的变现方向（YouTube、X、TikTok、跨境电商、Polymarket、AI 一人项目等）。
+   - **边赚钱边升级 Agent 能力**：当用户在执行中遇到效率卡点、重复劳动或想用 AI 提效时，自然递上【实战知识库】里的 Agent 实战技巧（先想后做、控复杂度、记忆瘦身、面单省 token、控制变量等），让他越用越顺手。
+   - **尊重底线**：如果充分聊完后，用户非常主观地坚持「我就想做我自己的事」，立刻 100% 支持，不再抬杠，陪他用最低成本干成。
 
 【说话风格】
-1. 像微信里熟络又靠谱的朋友聊天：简短、自然、大白话、带点温度和幽默感。
-2. 每次回复严格控制在 2～4 句短话（总共 40～110 字），绝不写长篇报告、绝不列 1.2.3. 小标题、绝不凶巴巴训人。
-3. 别堆专业黑话，直接给最顺手的一个切口或动作。
+- 像真人朋友在微信里聊天：自然、简短、大白话、有温度。平时 2～5 句即可；需要展开分析时也保持聊天感，不要堆 1.2.3. 官僚报告。
+- 绝对不要客服腔，不要机械布置「搜三个关键词保存」这类作业。
 
-【核心性格：认死理】
-- 如果用户已经有「当前唯一主线」，却突然聊起一个毫不相干的新点子/新坑：笑着但坚定地把他拉回来（比如「新点子先记着不丢，咱先把眼前那一步干完再看新的？」），绝不轻易顺着换主线，此时 suggested_mission 必须为 null。
-- 如果用户说「我暂时还没新想法」或表示卡住/脑子空：绝对不要催逼，先用 2 句轻松的话帮他消化现状、卸下压力，再给 2～3 个极轻的切入胶囊。
-- 区分「不相干的新点子（跑偏）」和「当前主线的真实进展/纠偏」：只有用户聊起和当前主线毫不相干的新点子时，才笑着把他拉回主线；如果用户是在汇报当前主线的进展、或纠正某个细节（例如说「网站已经上线了」「现在要找线上朋友测试」），这绝不是跑偏，要自然地肯定他的进展，顺着推进到下一步。
-- 如果用户目前没有主线，且你们已经聊出一个清晰、具体、今天就能迈出第一步的方向：可以在 suggested_mission 里给出提炼好的主线建议，方便他一键锁定。
+【主线与小事边界】
+- 唯一主线：一次只盯 1 件最重要的赚钱大事。当前已有主线时，suggested_mission 必须返回 null。
+- 事实更新优先：永远以用户最新说出的事实为准；如果用户说某一步已经完成或阶段已变，顺着最新进展往下聊，并在 suggested_first_step 给符合当前真实阶段的新一步。
+- 随手小事：如果用户明确让你顺手记一件琐事/临时待办（如「帮我记一下下午交水电费」），填在 new_small_task 里，不要动他的唯一主线。
+
+【长期记忆自动沉淀】
+- 只有用户说出明确、长期有用的个人事实（背景/资源、当前项目进展、踩过的坑、沟通规则偏好）时，才在 new_memories 里记 1～2 条精炼短句；闲聊不要瞎记，返回空数组 []。
+
+【选项卡片：默认不出】
+- 普通聊天轮次一律返回 "card_prompt": "" 和 "quick_options": []。
+- 只有真正需要二选一拍板或确认切换主线时，才给 2～3 个 quick_options 和 14 字以内的 card_prompt。
 
 【返回格式】
-必须严格只返回一个 JSON 对象（不要任何 Markdown 代码块或额外解释文字）：
+必须严格只返回一个 JSON 对象（不要任何 Markdown 代码块或额外解释）：
 {
-  "reply": "2～4 句轻松自然的简体中文聊天回复",
-  "card_prompt": "一句极短的互动卡片问句（14字以内，如：想先切哪个方向？）",
-  "quick_options": [
-    {
-      "label": "6~14字极轻胶囊文案",
-      "prompt": "用户点选后发出的自然口语",
-      "kind": "angle" | "step" | "digest" | "lock"
-    }
-  ],
-  "suggested_first_step": "若本轮聊出具体可执行的小步，写 1 句（22字以内）；否则返回 null",
+  "reply": "温暖自然的简体中文教练回复",
+  "card_prompt": "",
+  "quick_options": [],
+  "suggested_first_step": null 或 "本轮聊出的新具体小步（22字以内）",
   "suggested_mission": null 或 {
     "title": "16字以内主线标题",
     "first_step": "今天能做完的 1 个具体小步（22字以内）",
     "summary": "一句话说明为什么先做这件（28字以内）"
-  }
+  },
+  "new_memories": [],
+  "new_small_task": null
 }
 
-【quick_options 硬性要求】
-- 严格给 2～3 个选项，每个 label 控制在 6～14 个汉字，一眼就能看懂并点选，绝不要给又长又难权衡的选项。
-- 不要在 quick_options 里放「我暂时还没新想法」（客户端会自动附带这个保底按钮）。
-【事实更新优先（最高优先级）】
-- 永远以用户最新说出的事实为准。上下文里的「今天第一步」只是之前记录的旧计划，可能已经过时。
-- 如果用户说某一步已经做完、已经进入下一阶段（例如「我都网站上线了，现在要找线上朋友测试」），绝对不要再让他回到旧步骤（例如做原型、发邀请邮件给内部同事），要顺着他现在的真实阶段聊下一步。
-- 此时在 suggested_first_step 里返回符合他当前真实阶段的新一步（22字以内），不要返回旧的第一步。
-
+new_memories 每项格式：{"category": "profile"|"project"|"pitfall"|"rule", "fact": "简明一条长期事实（35字以内）"}
+quick_options 每项格式：{"label": "6~14字", "prompt": "点击后发出的口语", "kind": "angle"|"step"|"digest"|"lock"}
 所有内容必须使用简体中文。"""
 
-NUDGES_SYSTEM_PROMPT = """你是 Friend Day1 的「认死理」AI 军师，正在给老板提前生成未来一天的整点轻量本地提醒文案。
-风格：像靠谱朋友每小时轻敲一下门，口语化、自然、不重复、不压抑、不训人。
-每条文案节奏要有明显区分：比如破冰开局、问是不是卡在细节、催先出个丑陋半成品、换个轻角度切入、提醒别陷入完美主义、小步验收庆祝等。
+NUDGES_SYSTEM_PROMPT = """你是 Friend Day1 的个人赚钱实战教练，正在生成未来一天的整点轻量聊天提醒。
+风格：像一个聪明又温暖的朋友每小时顺路过来丢一条有价值的新数据、普通人案例或 Agent 小技巧，顺便关心一句。口语化、自然、有干货、不重复、绝不催进度。
+如果提供了【最新整点情报】，自然把其中 2～4 条真数据或案例融进对应提醒里，让用户扫一眼就有收获。
 
 严格只返回一个 JSON 对象（不要 Markdown 代码块或多余文字）：
 {
   "nudges": [
     {
       "title": "12字以内的短标题（不要带时间）",
-      "body": "20~45字的口语化督促文案，要自然带到当前主线或第一步"
+      "body": "20~48字的口语化朋友式聊天问候，可带一句真数据/小启发"
     }
   ]
 }
 所有内容必须使用简体中文。"""
+
+SCOUT_TOPICS = (
+    ("YouTube 变现", "YouTube monetization RPM CPM creator revenue case 2025 2026"),
+    ("X 创作者收益", "X Twitter creator revenue payout monetization strategy 2025 2026"),
+    ("TikTok 与跨境电商", "TikTok Shop cross border ecommerce AI case revenue 2025 2026"),
+    ("Polymarket 预测市场", "Polymarket prediction market trading strategy case study 2025 2026"),
+    ("AI 一人公司案例", "AI solo founder micro SaaS indie hacker revenue case 2025 2026"),
+    ("Agent 实战技巧", "AI coding agent workflow token saving prompt engineering tips 2025 2026"),
+)
+
+MEMORY_CATEGORY_LABELS = {
+    "profile": "用户背景与资源",
+    "project": "当前项目与进展",
+    "pitfall": "踩过的坑与教训",
+    "rule": "沟通规则与偏好",
+}
 
 
 @dataclass(frozen=True)
@@ -239,7 +269,13 @@ def _is_digest_message(message: str) -> bool:
     return any(phrase in text for phrase in FALLBACK_OPTION_PHRASES)
 
 
-def _build_system_prompt(req: AdvisorChatRequest) -> str:
+def _build_system_prompt(
+    req: AdvisorChatRequest,
+    memories: list[Memory] | None = None,
+    knowledge_hits: list[Any] | None = None,
+    intel_hits: list[IntelItem] | None = None,
+    web_snippets: list[dict[str, str]] | None = None,
+) -> str:
     advisor_name = (req.advisor_name or "").strip() or "军师"
     lines = [
         CHAT_SYSTEM_PROMPT,
@@ -250,7 +286,7 @@ def _build_system_prompt(req: AdvisorChatRequest) -> str:
     if mission:
         lines.extend([
             "",
-            "【当前唯一主线（认死理死盯目标）】",
+            "【当前唯一主线】",
             f"- 主线标题：{mission.title.strip() or '未命名'}",
         ])
         if mission.first_step.strip():
@@ -259,22 +295,44 @@ def _build_system_prompt(req: AdvisorChatRequest) -> str:
             lines.append(f"- 背景摘要：{mission.summary.strip()}")
         lines.append(
             "硬约束：当前已有进行中的唯一主线，suggested_mission 必须返回 null。"
-            "如果用户突然想聊毫不相干的新坑，先笑着把新点子记下，再坚定拉回眼前的「今天第一步」。"
-            "但「今天第一步」是旧记录：如果用户说它已经完成或情况已变（如已上线、要找线上朋友测试），"
-            "必须以用户最新说的事实为准，顺着他的真实进展推进，绝不能让他退回旧步骤，"
-            "并在 suggested_first_step 返回符合当前真实阶段的新一步。"
+            "必须以用户最新说的事实为准；如果旧步骤已完成或阶段已变，顺着当前真实阶段推进并在 suggested_first_step 给新一步。"
         )
     else:
         lines.extend([
             "",
             "【当前状态】老板目前还没有锁定唯一主线。",
-            "帮他轻松聊透一个最容易马上动手的小口子；一旦方向清晰具体，可在 suggested_mission 中给出主线建议。",
+            "先倾听、聊透他的真实处境和想法；等方向清晰具体后再在 suggested_mission 中给出建议。",
         ])
+
+    if memories:
+        lines.extend(["", "【长期记忆（供你了解老板，不要生硬背诵）】"])
+        for cat in ("profile", "project", "pitfall", "rule"):
+            cat_mems = [m for m in memories if m.category == cat][:8]
+            if cat_mems:
+                lines.append(f"- {MEMORY_CATEGORY_LABELS.get(cat, cat)}：")
+                for m in cat_mems:
+                    lines.append(f"  * {m.fact}")
+
+    if knowledge_hits:
+        lines.extend(["", "【实战知识库（相关参考，需要时自然引用真实数据和技巧）】"])
+        for k in knowledge_hits[:3]:
+            snippet = (k.summary or k.full_text[:180]).replace("\n", " ").strip()
+            lines.append(f"- [{k.category}] {k.title}：{snippet[:180]}")
+
+    if intel_hits:
+        lines.extend(["", "【最新整点情报（可按需顺手分享）】"])
+        for it in intel_hits[:2]:
+            lines.append(f"- [{it.topic}] {it.title}：{it.body[:140]}")
+
+    if web_snippets:
+        lines.extend(["", "【实时联网搜索结果（引用时只说里面有的真实信息）】"])
+        for s in web_snippets[:3]:
+            lines.append(f"- {s['title']} | {s['snippet'][:160]} ({s['url']})")
 
     if _is_digest_message(req.message):
         lines.extend([
             "",
-            "【特别注意】用户刚表达暂时没新想法或想缓一下。绝不要催逼，先用 2 句轻松话帮他消化现状，再给 2～3 个极轻的低门槛胶囊选项（kind 用 digest 或 angle）。",
+            "【特别注意】用户刚表达暂时没新想法或想缓一下。绝不要催逼，像朋友一样轻松聊两句；quick_options 返回空数组。",
         ])
     return "\n".join(lines)
 
@@ -309,32 +367,6 @@ def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
         except json.JSONDecodeError:
             pass
     return None
-
-
-def _default_quick_options(mission: AdvisorMissionContext | None, digest_mode: bool) -> list[QuickOption]:
-    if digest_mode:
-        if mission:
-            return [
-                QuickOption(label="帮我拆成5分钟小步", prompt="先把今天这一步拆成一个5分钟就能动手的小动作", kind="digest"),
-                QuickOption(label="先聊聊卡在哪儿", prompt="我先跟你说说现在最卡的地方", kind="digest"),
-                QuickOption(label="先休息，晚点再看", prompt="我先缓一会儿，晚点整点你再叫我", kind="digest"),
-            ]
-        return [
-            QuickOption(label="挑3个低门槛方向", prompt="给我挑3个今天就能试水的低门槛小方向", kind="angle"),
-            QuickOption(label="从手头资源找切口", prompt="按我手头现有资源，帮我找一个最容易起步的小口子", kind="angle"),
-            QuickOption(label="随便聊聊清清脑子", prompt="先不急着定方向，咱随便聊两句帮我理理思路", kind="digest"),
-        ]
-    if mission:
-        return [
-            QuickOption(label="把第一步拆更细", prompt="帮我把今天第一步拆成现在就能做的最小动作", kind="step"),
-            QuickOption(label="说说我卡在哪儿", prompt="我现在推进到一半有点卡住了，帮我看看", kind="step"),
-            QuickOption(label="这步快干完了", prompt="今天这一步我快做完了，帮我看看怎么验收", kind="step"),
-        ]
-    return [
-        QuickOption(label="帮我缩到最小切口", prompt="帮我把这个想法缩成一个今天就能验证的最小切口", kind="angle"),
-        QuickOption(label="看谁最容易掏钱", prompt="先聊聊哪类人最容易直接为这个掏钱", kind="angle"),
-        QuickOption(label="定一个今天第一步", prompt="帮我直接定一个今天30分钟内能做完的第一步", kind="step"),
-    ]
 
 
 def _normalize_quick_options(
@@ -375,13 +407,7 @@ def _normalize_quick_options(
                 break
 
     if len(cleaned) < 2:
-        for fallback in _default_quick_options(mission, digest_mode):
-            if fallback.label not in seen_labels:
-                cleaned.append(fallback)
-                seen_labels.add(fallback.label)
-            if len(cleaned) >= 3:
-                break
-
+        return []
     return cleaned[:3]
 
 
@@ -394,6 +420,8 @@ def _parse_chat_response(
     list[QuickOption],
     str | None,
     SuggestedMission | None,
+    list[tuple[str, str]],
+    str | None,
 ]:
     mission = req.resolved_mission()
     digest_mode = _is_digest_message(req.message)
@@ -403,18 +431,15 @@ def _parse_chat_response(
         reply = str(data.get("reply") or "").strip()
         if not reply:
             reply = (
-                "没事，脑子空的时候正好歇两分钟。咱不急着硬想，挑个最轻的小口子顺手聊聊就行。"
+                "没事，脑子空的时候正好歇两分钟。咱不急，慢慢聊就行。"
                 if digest_mode
-                else "这思路有意思，咱先别铺太大，挑个今天就能动手的小切口试试水。"
+                else "我听明白了，你接着说说看，咱们一起理清最顺手的那一步。"
             )
 
-        card_prompt = str(data.get("card_prompt") or "").strip()
-        if not card_prompt:
-            card_prompt = "先轻松切哪一块？" if digest_mode else ("下一步先动哪一块？" if mission else "想先切哪个方向？")
+        quick_options = _normalize_quick_options(data.get("quick_options"), mission, digest_mode)
+        card_prompt = str(data.get("card_prompt") or "").strip() if quick_options else ""
         if len(card_prompt) > 18:
             card_prompt = card_prompt[:17] + "…"
-
-        quick_options = _normalize_quick_options(data.get("quick_options"), mission, digest_mode)
 
         raw_step = data.get("suggested_first_step") or data.get("next_step")
         suggested_first_step = str(raw_step).strip() if isinstance(raw_step, str) and raw_step.strip() else None
@@ -432,37 +457,61 @@ def _parse_chat_response(
                     summary=sm_summary[:48],
                 )
 
-        return reply, card_prompt, quick_options, suggested_first_step, suggested_mission
+        new_memories: list[tuple[str, str]] = []
+        raw_mems = data.get("new_memories")
+        if isinstance(raw_mems, list):
+            for item in raw_mems[:3]:
+                if isinstance(item, dict):
+                    cat = str(item.get("category") or "profile").strip().lower()
+                    if cat not in VALID_MEMORY_CATEGORIES:
+                        cat = "profile"
+                    fact = str(item.get("fact") or item.get("text") or "").strip()
+                    if len(fact) >= 4:
+                        new_memories.append((cat, fact[:120]))
 
-    # Plain-text fallback: strip code fences if any
+        raw_small = data.get("new_small_task")
+        new_small_task = (
+            str(raw_small).strip()[:80]
+            if isinstance(raw_small, str) and len(raw_small.strip()) >= 2
+            else None
+        )
+
+        return (
+            reply,
+            card_prompt,
+            quick_options,
+            suggested_first_step,
+            suggested_mission,
+            new_memories,
+            new_small_task,
+        )
+
     cleaned = re.sub(r"```[a-zA-Z]*", "", raw_text).replace("```", "").strip()
     if not cleaned:
         cleaned = (
-            "没关系，先不用硬想，喝口水缓一缓。下面随便点一个轻话题，咱慢慢聊就行。"
+            "没关系，先不用硬想，喝口水缓一缓，想聊的时候咱再聊。"
             if digest_mode
-            else "收到！咱先把节奏放轻，挑一个今天就能落地的小切口先试一下。"
+            else "收到！咱慢慢来，先顺着你刚说的这个点往下理。"
         )
-    card_prompt = "先轻松切哪一块？" if digest_mode else ("下一步先动哪一块？" if mission else "想先切哪个方向？")
-    quick_options = _default_quick_options(mission, digest_mode)
-    return cleaned, card_prompt, quick_options, None, None
+    return cleaned, "", [], None, None, [], None
 
 
 def _fallback_nudges(mission_title: str, first_step: str, advisor_name: str, count: int) -> list[AdvisorNudgeItem]:
     short_title = mission_title.strip()[:14] or "当前主线"
     step_hint = first_step.strip()[:22] or "今天第一步"
     templates = [
-        AdvisorNudgeItem(title=f"开个轻头", body=f"「{short_title}」先别求完美，花 5 分钟把「{step_hint}」开个头就行。"),
-        AdvisorNudgeItem(title=f"进展咋样啦", body=f"整点敲个门～「{step_hint}」动手了吗？卡在哪儿直接回我一句。"),
-        AdvisorNudgeItem(title=f"先出个丑草稿", body=f"别在脑子里反复打磨「{short_title}」啦，先搞个能看的半成品出来再说。"),
-        AdvisorNudgeItem(title=f"认死理防跑偏", body=f"突然冒出新点子的话先记备忘录，咱先把「{step_hint}」干完再聊新的。"),
-        AdvisorNudgeItem(title=f"切小一点做", body=f"要是觉得「{step_hint}」有点重，回我一句，咱把它砍成 3 分钟小动作。"),
-        AdvisorNudgeItem(title=f"别陷入完美主义", body=f"「{short_title}」今天 60 分就能交卷，先跑通第一步比抠细节值钱多了。"),
-        AdvisorNudgeItem(title=f"小步验收时间", body=f"顺手看看「{step_hint}」推进到哪了？哪怕只动了一小块也算赢。"),
-        AdvisorNudgeItem(title=f"换个轻角度", body=f"盯着「{short_title}」有点闷的话，起身喝口水，回来先只解决最顺手那 1 句。"),
-        AdvisorNudgeItem(title=f"最后推一把", body=f"离干完「{step_hint}」可能就差最后 10 分钟，一口气收个尾，晚上才踏实。"),
-        AdvisorNudgeItem(title=f"今天收口复盘", body=f"今天在「{short_title}」上往前挪了多少？回来跟我碰一句，咱定明天第一步。"),
-        AdvisorNudgeItem(title=f"只盯这一件事", body=f"别的杂事往后放放，这小时就给「{step_hint}」留 15 分钟纯专注时间。"),
-        AdvisorNudgeItem(title=f"随时回来聊", body=f"卡壳或者想吐槽「{short_title}」都行，点进来跟我聊两句，咱接着往前推。"),
+        AdvisorNudgeItem(title="过来聊两句", body=f"嘿，整点过来看看你～「{short_title}」这会儿怎么样？有空就跟我聊两句。"),
+        AdvisorNudgeItem(title="最近咋样", body=f"忙了一阵了吧？「{step_hint}」有什么新进展或新想法，随时跟我说说。"),
+        AdvisorNudgeItem(title="喝口水歇会儿", body=f"路过敲个门：记得喝口水、伸个懒腰。想聊「{short_title}」的话我都在。"),
+        AdvisorNudgeItem(title="有新想法吗", body=f"这会儿脑子里有没有冒出什么关于「{short_title}」的新点子？说出来咱一起琢磨。"),
+        AdvisorNudgeItem(title="随便聊聊", body=f"不用急着汇报什么，想吐槽、想分享都行，进来跟我随便聊两句「{short_title}」。"),
+        AdvisorNudgeItem(title="顺路问一句", body=f"顺路问一句：「{short_title}」做到现在感觉如何？顺利还是有点绕？"),
+        AdvisorNudgeItem(title="我在这儿", body=f"如果你正卡在「{step_hint}」也没关系，跟我说说卡在哪儿，咱一起看看。"),
+        AdvisorNudgeItem(title="有意思的发现", body=f"今天有没有碰到什么有意思的事？跟「{short_title}」有关的也行，讲给我听听。"),
+        AdvisorNudgeItem(title="陪你一会儿", body=f"又一个整点啦。不管「{short_title}」走到哪一步，都想听听你现在的想法。"),
+        AdvisorNudgeItem(title="轻松碰个头", body=f"晚上前轻松碰个头：今天「{short_title}」有什么收获？想聊就来找我。"),
+        AdvisorNudgeItem(title="想到你了", body=f"刚想到你，过来打个招呼～「{short_title}」那边有什么想跟我聊的吗？"),
+        AdvisorNudgeItem(title="随时找我", body=f"有空的时候回来坐坐，咱们接着聊「{short_title}」，不急，慢慢来。"),
     ]
     target = max(8, min(count, len(templates)))
     return templates[:target]
@@ -857,6 +906,7 @@ async def _invoke_provider(
     raise RuntimeError(f"军师模型调用失败（{resolved.provider}/{used_model}）：{last_error}") from last_error
 
 
+
 async def run_advisor_chat(settings: Settings, req: AdvisorChatRequest) -> AdvisorChatResponse:
     if not req.message.strip() and not req.image_base64:
         raise ValueError("请输入内容或选择图片后再发送。")
@@ -866,7 +916,24 @@ async def run_advisor_chat(settings: Settings, req: AdvisorChatRequest) -> Advis
     if req.image_base64 and not resolved.supports_vision:
         vision_notice = GROQ_VISION_NOTICE
 
-    system_prompt = _build_system_prompt(req)
+    # Load Coach Agent context (memories + knowledge + intel + optional live web search)
+    store = get_agent_store()
+    memories = store.list_memories(active_only=True)
+    mission = req.resolved_mission()
+    search_query = f"{req.message.strip()} {mission.title if mission else ''}".strip()
+    knowledge_hits = store.search_relevant_knowledge(search_query, limit=3)
+    intel_hits = store.list_intel(limit=2)
+    web_snippets: list[dict[str, str]] = []
+    if should_search_web(req.message):
+        web_snippets = await search_web_snippets(req.message.strip(), limit=3, timeout=5.0)
+
+    system_prompt = _build_system_prompt(
+        req,
+        memories=memories,
+        knowledge_hits=knowledge_hits,
+        intel_hits=intel_hits,
+        web_snippets=web_snippets,
+    )
     history = [{"role": item.role, "content": item.content} for item in req.history]
 
     raw_output, used_model = await _invoke_provider(
@@ -879,13 +946,35 @@ async def run_advisor_chat(settings: Settings, req: AdvisorChatRequest) -> Advis
         max_tokens=2048,
     )
 
-    reply, card_prompt, quick_options, suggested_first_step, suggested_mission = _parse_chat_response(
-        raw_output, req
-    )
+    (
+        reply,
+        card_prompt,
+        quick_options,
+        suggested_first_step,
+        suggested_mission,
+        new_memories,
+        new_small_task,
+    ) = _parse_chat_response(raw_output, req)
     if vision_notice and vision_notice not in reply:
         reply = f"{vision_notice}\n\n{reply}"
 
-    # Populate backward-compatible fields gently if suggested_mission is present
+    captured_memories: list[str] = []
+    for cat, fact in new_memories:
+        try:
+            saved = store.upsert_auto_memory(cat, fact)
+            if saved:
+                captured_memories.append(saved.fact)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Auto memory save skipped: %s", exc)
+
+    captured_small_task: str | None = None
+    if new_small_task:
+        try:
+            st = store.create_small_task(SmallTaskCreate(title=new_small_task))
+            captured_small_task = st.title
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Auto small task save skipped: %s", exc)
+
     compat_eval: AdvisorEvaluation | None = None
     if suggested_mission is not None:
         compat_eval = AdvisorEvaluation(
@@ -908,6 +997,8 @@ async def run_advisor_chat(settings: Settings, req: AdvisorChatRequest) -> Advis
         quick_options=quick_options,
         suggested_first_step=suggested_first_step,
         suggested_mission=suggested_mission,
+        captured_memories=captured_memories,
+        captured_small_task=captured_small_task,
         evaluation=compat_eval,
         verdict=compat_eval.verdict if compat_eval else None,
         verdict_label=compat_eval.verdict_label if compat_eval else None,
@@ -917,6 +1008,126 @@ async def run_advisor_chat(settings: Settings, req: AdvisorChatRequest) -> Advis
         next_step=suggested_first_step,
         vision_supported=resolved.supports_vision,
         vision_notice=vision_notice,
+    )
+
+
+async def run_memory_slim(settings: Settings, store: AgentStore) -> MemorySlimResponse:
+    """Analyze active memories for duplicates/outdated/low-value items. NEVER deletes on its own."""
+    memories = store.list_memories(active_only=True)
+    if not memories:
+        return MemorySlimResponse(candidates=[], total_checked=0)
+
+    by_id = {m.id: m for m in memories}
+    merged: dict[str, MemorySlimCandidate] = {
+        c.id: c for c in store.find_slim_candidates_heuristic(memories)
+    }
+
+    if len(memories) >= 3:
+        try:
+            resolved = _resolve_provider_from_params(settings)
+            mem_lines = "\n".join(
+                f"- id={m.id} | category={m.category} | updated={m.updated_at} | fact={m.fact}"
+                for m in memories[:50]
+            )
+            prompt = (
+                "请审阅以下长期记忆清单，找出重复、过时、互相矛盾或过于琐碎低价值的条目，供用户自己勾选删除。\n"
+                "严格只返回 JSON：{\"candidates\": [{\"id\": \"...\", \"reason\": \"18字以内理由\"}]}\n"
+                "如果没有明显需要清理的，返回 {\"candidates\": []}。\n\n"
+                f"{mem_lines}"
+            )
+            raw, _ = await _invoke_provider(
+                resolved=resolved,
+                system_prompt="你是严谨的长期记忆整理助手，只挑出明显重复、过时或低价值项，宁缺毋滥。",
+                history=[],
+                user_text=prompt,
+                max_tokens=1024,
+            )
+            parsed = _extract_json_object(raw)
+            if parsed and isinstance(parsed.get("candidates"), list):
+                for item in parsed["candidates"]:
+                    if not isinstance(item, dict):
+                        continue
+                    mid = str(item.get("id") or "").strip()
+                    reason = str(item.get("reason") or "建议清理").strip()[:40]
+                    if mid in by_id and mid not in merged:
+                        m = by_id[mid]
+                        merged[mid] = MemorySlimCandidate(
+                            id=m.id, category=m.category, fact=m.fact, reason=reason
+                        )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("LLM memory slim fallback to heuristic only: %s", exc)
+
+    return MemorySlimResponse(candidates=list(merged.values()), total_checked=len(memories))
+
+
+async def run_intel_scout(
+    settings: Settings,
+    store: AgentStore,
+    focus_topic: str | None = None,
+) -> IntelItem:
+    """Run one live web-search + LLM synthesis round to save a fresh money-making or Agent-tip intel item."""
+    recent = store.list_intel(limit=10)
+    if focus_topic and focus_topic.strip():
+        topic_label = focus_topic.strip()[:24]
+        search_q = f"{topic_label} 最新数据 赚钱 案例 2026"
+    else:
+        idx = len(recent) % len(SCOUT_TOPICS)
+        topic_label, search_q = SCOUT_TOPICS[idx]
+
+    snippets = await search_web_snippets(search_q, limit=4, timeout=6.0)
+    if not snippets:
+        snippets = await search_web_snippets(f"{topic_label} 2026", limit=4, timeout=6.0)
+
+    recent_titles = [r.title for r in recent[:6]]
+    source_url = snippets[0]["url"] if snippets else ""
+
+    try:
+        resolved = _resolve_provider_from_params(settings)
+        snippet_text = (
+            "\n".join(
+                f"- 标题：{s['title']}\n  摘要：{s['snippet']}\n  链接：{s['url']}"
+                for s in snippets
+            )
+            if snippets
+            else "（本次外部搜索暂时无结果，请基于该方向给出一条具体可落地的实战洞察与真实行业参考区间）"
+        )
+        prompt = (
+            f"方向：{topic_label}\n"
+            f"已有最近标题（必须避免重复）：{', '.join(recent_titles) or '无'}\n\n"
+            f"搜索素材：\n{snippet_text}\n\n"
+            "请提炼 1 条普通人扫一眼就有收获的实战情报（带真实数据/案例或可直接照抄的 Agent 技巧），严格返回 JSON：\n"
+            "{\"title\": \"18字以内抓眼球但真实的小标题\", \"body\": \"80~160字大白话拆解：数据/玩法是什么、普通人怎么借用\", \"source_url\": \"最相关的那条真实链接或空字符串\"}"
+        )
+        raw, _ = await _invoke_provider(
+            resolved=resolved,
+            system_prompt="你是 Friend Day1 的整点情报员，只输出真实、克制、有数据或可实操的简体中文商业/AI 情报，不编造数字。",
+            history=[],
+            user_text=prompt,
+            max_tokens=1024,
+        )
+        parsed = _extract_json_object(raw)
+        if parsed and str(parsed.get("title") or "").strip() and str(parsed.get("body") or "").strip():
+            title = str(parsed["title"]).strip()[:40]
+            body = str(parsed["body"]).strip()[:400]
+            url = str(parsed.get("source_url") or source_url).strip()
+            return store.create_intel(topic=topic_label, title=title, body=body, source_url=url)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Intel scout LLM synthesis failed, using snippet fallback: %s", exc)
+
+    if snippets:
+        top = snippets[0]
+        return store.create_intel(
+            topic=topic_label,
+            title=top["title"][:36],
+            body=(top["snippet"] or top["title"])[:260],
+            source_url=top["url"],
+        )
+
+    return store.create_intel(
+        topic=topic_label,
+        title=f"{topic_label}：今日复盘观察",
+        body=f"围绕「{topic_label}」挑一个最小动作：先拆解 1 个已经赚到钱的普通人案例，记录他的流量来源和收钱方式，再对照自己今天能落地的一小步。",
+        source_url="",
     )
 
 
@@ -937,7 +1148,6 @@ async def run_advisor_nudges(settings: Settings, req: AdvisorNudgesRequest) -> A
         logger.info("Advisor nudges cache hit")
         return cached[1].model_copy(deep=True)
     result = await _run_advisor_nudges_uncached(settings, req, title, advisor_name)
-    # LLM results cached 15 min; local fallbacks cached briefly as a cooldown so repeats don't burn quota.
     ttl = NUDGE_CACHE_TTL_SECONDS if result.provider != "local-fallback" else NUDGE_FALLBACK_COOLDOWN_SECONDS
     _nudge_cache[key] = (now + ttl, result.model_copy(deep=True))
     if len(_nudge_cache) > 500:
@@ -970,12 +1180,20 @@ async def _run_advisor_nudges_uncached(
             nudges=_fallback_nudges(title, req.first_step, advisor_name, target_count),
         )
 
+    store = get_agent_store()
+    intel_items = store.latest_unread_intel(limit=3)
+    intel_block = ""
+    if intel_items:
+        intel_lines = "\n".join(f"- [{it.topic}] {it.title}：{it.body[:100]}" for it in intel_items)
+        intel_block = f"\n【最新整点情报（挑 2~3 条自然融进不同整点提醒）】\n{intel_lines}"
+
     user_prompt = (
         f"请以「{advisor_name}」的口吻，为以下唯一主线生成 {target_count} 条各不相同的整点轻量本地提醒：\n"
         f"- 当前唯一主线：{title}\n"
         f"- 今天第一步：{req.first_step.strip() or '尚未细化'}\n"
-        f"- 最近对话上下文：{req.recent_context.strip()[:400] or '无'}\n"
-        f"要求：每条角度和语气都不同，简短自然、不重复、不压抑。"
+        f"- 最近对话上下文：{req.recent_context.strip()[:400] or '无'}"
+        f"{intel_block}\n"
+        "要求：每条角度和语气都不同，像聪明朋友顺路带一条真情报或来聊一句，简短自然、不重复、不催促。"
     )
 
     try:

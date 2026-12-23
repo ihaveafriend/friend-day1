@@ -1,12 +1,23 @@
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Optional
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app import __version__
-from app.advisor import default_advisor_provider, run_advisor_chat, run_advisor_nudges
+from app.advisor import (
+    default_advisor_provider,
+    run_advisor_chat,
+    run_advisor_nudges,
+    run_intel_scout,
+    run_memory_slim,
+)
+from app.agent_store import get_agent_store
 from app.asr.router import provider_ready, transcribe_audio
 from app.auth import require_token
 from app.config import get_settings
@@ -17,8 +28,18 @@ from app.models import (
     AdvisorNudgesRequest,
     AdvisorNudgesResponse,
     HealthResponse,
+    IntelItem,
+    IntelScoutRequest,
+    KnowledgeItem,
+    KnowledgeItemCreate,
     Memory,
+    MemoryBatchDeleteRequest,
     MemoryCreate,
+    MemorySlimResponse,
+    MemoryUpdate,
+    SmallTask,
+    SmallTaskCreate,
+    SmallTaskUpdate,
     Task,
     TaskCreate,
     TaskSyncRequest,
@@ -35,6 +56,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+MEDIA_DIR = Path(os.environ.get("FRIEND_DAY1_MEDIA_DIR", "/opt/friend-day1/media"))
+try:
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:
+    pass
+app.mount("/media", StaticFiles(directory=str(MEDIA_DIR), check_dir=False), name="media")
 
 
 def _now() -> str:
@@ -86,6 +114,8 @@ async def advisor_nudges(payload: AdvisorNudgesRequest) -> AdvisorNudgesResponse
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+
+# ---------- Legacy Tasks (Watch / Boss Sheet) ----------
 
 @app.get("/api/tasks", response_model=list[Task], dependencies=[Depends(require_token)])
 def list_tasks() -> list[Task]:
@@ -140,25 +170,118 @@ def sync_tasks(payload: TaskSyncRequest) -> dict:
     }
 
 
+# ---------- v0.5 Long-term Memories & Memory Slim ----------
+
 @app.get("/api/memories", response_model=list[Memory], dependencies=[Depends(require_token)])
 def list_memories() -> list[Memory]:
-    return get_task_source().list_memories()
+    return get_agent_store().list_memories(active_only=True)
 
 
 @app.post("/api/memories", response_model=Memory, dependencies=[Depends(require_token)])
 def create_memory(payload: MemoryCreate) -> Memory:
-    if not payload.text.strip():
+    if not payload.resolved_fact():
         raise HTTPException(status_code=400, detail="记忆内容不能为空")
-    return get_task_source().create_memory(payload)
+    return get_agent_store().create_memory(payload)
+
+
+@app.patch("/api/memories/{memory_id}", response_model=Memory, dependencies=[Depends(require_token)])
+def update_memory(memory_id: str, payload: MemoryUpdate) -> Memory:
+    if payload.fact is not None and not payload.fact.strip():
+        raise HTTPException(status_code=400, detail="记忆内容不能为空")
+    updated = get_agent_store().update_memory(memory_id, payload)
+    if not updated:
+        raise HTTPException(status_code=404, detail="记忆不存在")
+    return updated
 
 
 @app.delete("/api/memories/{memory_id}", dependencies=[Depends(require_token)])
 def delete_memory(memory_id: str) -> dict:
-    deleted = get_task_source().delete_memory(memory_id)
+    deleted = get_agent_store().delete_memory(memory_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="记忆不存在")
     return {"deleted": True, "id": memory_id}
 
+
+@app.post("/api/memories/batch-delete", dependencies=[Depends(require_token)])
+def batch_delete_memories(payload: MemoryBatchDeleteRequest) -> dict:
+    count = get_agent_store().batch_delete_memories(payload.ids)
+    return {"deleted_count": count}
+
+
+@app.post("/api/memories/slim", response_model=MemorySlimResponse, dependencies=[Depends(require_token)])
+async def slim_memories() -> MemorySlimResponse:
+    return await run_memory_slim(get_settings(), get_agent_store())
+
+
+# ---------- v0.5 Small Tasks (Separate from ONE Focus Mission) ----------
+
+@app.get("/api/small-tasks", response_model=list[SmallTask], dependencies=[Depends(require_token)])
+def list_small_tasks() -> list[SmallTask]:
+    return get_agent_store().list_small_tasks()
+
+
+@app.post("/api/small-tasks", response_model=SmallTask, dependencies=[Depends(require_token)])
+def create_small_task(payload: SmallTaskCreate) -> SmallTask:
+    if not payload.title.strip():
+        raise HTTPException(status_code=400, detail="小事内容不能为空")
+    return get_agent_store().create_small_task(payload)
+
+
+@app.patch("/api/small-tasks/{task_id}", response_model=SmallTask, dependencies=[Depends(require_token)])
+def update_small_task(task_id: str, payload: SmallTaskUpdate) -> SmallTask:
+    if payload.title is not None and not payload.title.strip():
+        raise HTTPException(status_code=400, detail="小事内容不能为空")
+    updated = get_agent_store().update_small_task(task_id, payload)
+    if not updated:
+        raise HTTPException(status_code=404, detail="小事不存在")
+    return updated
+
+
+@app.delete("/api/small-tasks/{task_id}", dependencies=[Depends(require_token)])
+def delete_small_task(task_id: str) -> dict:
+    deleted = get_agent_store().delete_small_task(task_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="小事不存在")
+    return {"deleted": True, "id": task_id}
+
+
+@app.post("/api/small-tasks/clear-done", dependencies=[Depends(require_token)])
+def clear_done_small_tasks() -> dict:
+    count = get_agent_store().clear_done_small_tasks()
+    return {"cleared_count": count}
+
+
+# ---------- v0.5 Knowledge Library ----------
+
+@app.get("/api/knowledge", response_model=list[KnowledgeItem], dependencies=[Depends(require_token)])
+def list_knowledge(
+    category: Optional[str] = Query(default=None),
+    q: Optional[str] = Query(default=None),
+) -> list[KnowledgeItem]:
+    return get_agent_store().list_knowledge(category=category, q=q, limit=100)
+
+
+@app.post("/api/knowledge", response_model=KnowledgeItem, dependencies=[Depends(require_token)])
+def create_knowledge(payload: KnowledgeItemCreate) -> KnowledgeItem:
+    if not payload.title.strip() or not payload.full_text.strip():
+        raise HTTPException(status_code=400, detail="标题和正文不能为空")
+    return get_agent_store().upsert_knowledge(payload)
+
+
+# ---------- v0.5 Hourly Intel ----------
+
+@app.get("/api/intel", response_model=list[IntelItem], dependencies=[Depends(require_token)])
+def list_intel() -> list[IntelItem]:
+    return get_agent_store().list_intel(limit=30)
+
+
+@app.post("/api/intel/scout", response_model=IntelItem, dependencies=[Depends(require_token)])
+async def scout_intel(payload: Optional[IntelScoutRequest] = None) -> IntelItem:
+    topic = payload.topic if payload else None
+    return await run_intel_scout(get_settings(), get_agent_store(), focus_topic=topic)
+
+
+# ---------- ASR ----------
 
 async def _handle_asr(
     file: UploadFile,
@@ -183,9 +306,9 @@ async def _handle_asr(
         resp.created_task_id = created.id
         resp.action_summary = f"已自动加入任务：{created.title}"
     elif resp.intent == "add_memory" and result.memory_text:
-        created = get_task_source().create_memory(MemoryCreate(text=result.memory_text, source=source))
+        created = get_agent_store().create_memory(MemoryCreate(text=result.memory_text, source=source))
         resp.created_memory_id = created.id
-        preview = created.text if len(created.text) <= 28 else created.text[:27] + "…"
+        preview = created.fact if len(created.fact) <= 28 else created.fact[:27] + "…"
         resp.action_summary = f"已存入记忆库：{preview}"
     return resp
 
@@ -194,17 +317,17 @@ async def _handle_asr(
 async def asr_transcribe(
     file: UploadFile = File(...),
     cleanup: bool | None = Form(default=None),
-    detect_intent: bool = Form(default=False),
-    source: str = Form(default="主App"),
+    detect_intent: bool = Form(default=True),
+    source: str = Form(default="手表"),
 ) -> ASRResponse:
-    return await _handle_asr(file, cleanup, detect_intent, source)
+    return await _handle_asr(file=file, cleanup=cleanup, detect_intent=detect_intent, source=source)
 
 
 @app.post("/api/asr", response_model=ASRResponse, dependencies=[Depends(require_token)])
 async def asr_alias(
     file: UploadFile = File(...),
     cleanup: bool | None = Form(default=None),
-    detect_intent: bool = Form(default=False),
-    source: str = Form(default="主App"),
+    detect_intent: bool = Form(default=True),
+    source: str = Form(default="手表"),
 ) -> ASRResponse:
-    return await _handle_asr(file, cleanup, detect_intent, source)
+    return await _handle_asr(file=file, cleanup=cleanup, detect_intent=detect_intent, source=source)

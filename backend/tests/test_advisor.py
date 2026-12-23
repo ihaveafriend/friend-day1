@@ -109,8 +109,8 @@ def test_advisor_chat_plain_text_fallback_and_digest(client, monkeypatch):
     assert resp.status_code == 200
     data = resp.json()
     assert data["reply"]
-    assert data["card_prompt"]
-    assert 2 <= len(data["quick_options"]) <= 3
+    assert data["card_prompt"] == ""
+    assert data["quick_options"] == []
 
 
 def test_advisor_nudges_structured_and_fallback(client, monkeypatch):
@@ -164,3 +164,29 @@ def test_advisor_nudges_structured_and_fallback(client, monkeypatch):
     assert data2["provider"] == "local-fallback"
     assert len(data2["nudges"]) >= 8
     assert len({n["body"] for n in data2["nudges"]}) >= 8
+
+
+def test_advisor_chat_empty_quick_options_stays_empty(client, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
+
+    async def fake_invoke(**kwargs):
+        return (
+            json.dumps(
+                {
+                    "reply": "Agent 互联最关键的是先定协议和身份，互通比单个 Agent 聪明更难。你更关心哪一块？",
+                    "card_prompt": "",
+                    "quick_options": [],
+                    "suggested_first_step": None,
+                    "suggested_mission": None,
+                },
+                ensure_ascii=False,
+            ),
+            "openai/gpt-oss-120b",
+        )
+
+    monkeypatch.setattr(advisor, "_invoke_provider", fake_invoke)
+    resp = client.post("/api/advisor/chat", json={"mode": "evaluate", "message": "帮我聊聊 Agent 互联"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["card_prompt"] == ""
+    assert data["quick_options"] == []

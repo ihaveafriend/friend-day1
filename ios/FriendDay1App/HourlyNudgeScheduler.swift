@@ -287,16 +287,16 @@ final class HourlyNudgeScheduler: ObservableObject {
             ? "今天第一步"
             : String(mission.firstStep.prefix(24))
         return [
-            AdvisorNudgeItem(title: "开个轻头", body: "「\(title)」先别求完美，花 5 分钟把「\(step)」开个头就行。"),
-            AdvisorNudgeItem(title: "进展咋样啦", body: "整点敲个门～「\(step)」动手了吗？卡在哪儿直接回我一句。"),
-            AdvisorNudgeItem(title: "先出半成品", body: "别在脑子里反复打磨「\(title)」啦，先搞个能看的丑草稿出来。"),
-            AdvisorNudgeItem(title: "认死理防跑偏", body: "冒出新点子先记备忘录，咱先把「\(step)」干完再聊新的。"),
-            AdvisorNudgeItem(title: "拆小一点做", body: "觉得「\(step)」有点重的话回我一句，咱把它砍成 3 分钟动作。"),
-            AdvisorNudgeItem(title: "别完美主义", body: "「\(title)」今天 60 分就能交卷，先跑通第一步比抠细节值钱。"),
-            AdvisorNudgeItem(title: "小步验收", body: "看看「\(step)」推进到哪了？哪怕只往前挪了一小格也算赢。"),
-            AdvisorNudgeItem(title: "换个轻角度", body: "盯着「\(title)」有点闷就喝口水，回来只解决最顺手那一点。"),
-            AdvisorNudgeItem(title: "最后推一把", body: "离干完「\(step)」可能就差最后 10 分钟，一口气收个尾。"),
-            AdvisorNudgeItem(title: "今天收口", body: "今天在「\(title)」上推进了多少？回来跟我碰一句，定明天第一步。"),
+            AdvisorNudgeItem(title: "过来聊两句", body: "嘿，整点过来看看你～「\(title)」这会儿怎么样？有空就跟我聊两句。"),
+            AdvisorNudgeItem(title: "最近咋样", body: "忙了一阵了吧？「\(step)」有什么新进展或新想法，随时跟我说说。"),
+            AdvisorNudgeItem(title: "喝口水歇会儿", body: "路过敲个门：记得喝口水、伸个懒腰。想聊「\(title)」的话我都在。"),
+            AdvisorNudgeItem(title: "有新想法吗", body: "这会儿脑子里有没有冒出什么关于「\(title)」的新点子？说出来咱一起琢磨。"),
+            AdvisorNudgeItem(title: "随便聊聊", body: "不用急着汇报什么，想吐槽、想分享都行，进来跟我随便聊两句「\(title)」。"),
+            AdvisorNudgeItem(title: "顺路问一句", body: "顺路问一句：「\(title)」做到现在感觉如何？顺利还是有点绕？"),
+            AdvisorNudgeItem(title: "我在这儿", body: "如果你正卡在「\(step)」也没关系，跟我说说卡在哪儿，咱一起看看。"),
+            AdvisorNudgeItem(title: "陪你一会儿", body: "又一个整点啦。不管「\(title)」走到哪一步，都想听听你现在的想法。"),
+            AdvisorNudgeItem(title: "想到你了", body: "刚想到你，过来打个招呼～「\(title)」那边有什么想跟我聊的吗？"),
+            AdvisorNudgeItem(title: "随时找我", body: "有空的时候回来坐坐，咱们接着聊「\(title)」，不急，慢慢来。"),
         ]
     }
 

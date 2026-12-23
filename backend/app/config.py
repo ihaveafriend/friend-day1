@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     groq_advisor_fallback_model: str = "qwen/qwen3.8-27b"
 
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     deepseek_api_key: str = ""
     deepseek_model: str = "deepseek-chat"
     openai_api_key: str = ""

@@ -153,4 +153,117 @@ public final class APIClient: @unchecked Sendable {
             throw APIClientError.badStatus(http.statusCode, detail)
         }
     }
+
+    // MARK: - v0.5 Agent Workbench APIs
+
+    private func sendJSON<T: Decodable>(
+        path: String,
+        method: String = "GET",
+        body: Data? = nil,
+        timeout: TimeInterval = 20
+    ) async throws -> T {
+        guard let url = URL(string: baseURLString + path) else {
+            throw APIClientError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = timeout
+        applyAuth(to: &request)
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
+        let (data, response) = try await session.data(for: request)
+        try validate(response: response, data: data)
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw APIClientError.decoding
+        }
+    }
+
+    private struct BatchDeleteResp: Decodable { let deleted_count: Int }
+    private struct ClearDoneResp: Decodable { let cleared_count: Int }
+    private struct DeleteResp: Decodable { let deleted: Bool }
+
+    public func listMemories() async throws -> [AgentMemoryItem] {
+        try await sendJSON(path: "/api/memories")
+    }
+
+    public func createMemory(category: String, fact: String) async throws -> AgentMemoryItem {
+        let payload = try JSONSerialization.data(withJSONObject: ["category": category, "fact": fact])
+        return try await sendJSON(path: "/api/memories", method: "POST", body: payload)
+    }
+
+    public func deleteMemory(id: String) async throws {
+        let _: DeleteResp = try await sendJSON(path: "/api/memories/\(id)", method: "DELETE")
+    }
+
+    public func batchDeleteMemories(ids: [String]) async throws -> Int {
+        let payload = try JSONSerialization.data(withJSONObject: ["ids": ids])
+        let resp: BatchDeleteResp = try await sendJSON(path: "/api/memories/batch-delete", method: "POST", body: payload)
+        return resp.deleted_count
+    }
+
+    public func slimMemories() async throws -> AgentMemorySlimResponse {
+        try await sendJSON(path: "/api/memories/slim", method: "POST", body: Data("{}".utf8), timeout: 35)
+    }
+
+    public func listSmallTasks() async throws -> [SmallTaskItem] {
+        try await sendJSON(path: "/api/small-tasks")
+    }
+
+    public func createSmallTask(title: String) async throws -> SmallTaskItem {
+        let payload = try JSONSerialization.data(withJSONObject: ["title": title])
+        return try await sendJSON(path: "/api/small-tasks", method: "POST", body: payload)
+    }
+
+    public func updateSmallTask(id: String, done: Bool) async throws -> SmallTaskItem {
+        let payload = try JSONSerialization.data(withJSONObject: ["done": done])
+        return try await sendJSON(path: "/api/small-tasks/\(id)", method: "PATCH", body: payload)
+    }
+
+    public func deleteSmallTask(id: String) async throws {
+        let _: DeleteResp = try await sendJSON(path: "/api/small-tasks/\(id)", method: "DELETE")
+    }
+
+    public func clearDoneSmallTasks() async throws -> Int {
+        let resp: ClearDoneResp = try await sendJSON(path: "/api/small-tasks/clear-done", method: "POST", body: Data("{}".utf8))
+        return resp.cleared_count
+    }
+
+    public func listKnowledge(category: String? = nil, query: String? = nil) async throws -> [KnowledgeArticle] {
+        var components = URLComponents(string: baseURLString + "/api/knowledge")
+        var items: [URLQueryItem] = []
+        if let category, !category.isEmpty {
+            items.append(URLQueryItem(name: "category", value: category))
+        }
+        if let query, !query.isEmpty {
+            items.append(URLQueryItem(name: "q", value: query))
+        }
+        if !items.isEmpty { components?.queryItems = items }
+        guard let url = components?.url else { throw APIClientError.invalidURL }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 20
+        applyAuth(to: &request)
+        let (data, response) = try await session.data(for: request)
+        try validate(response: response, data: data)
+        do {
+            return try JSONDecoder().decode([KnowledgeArticle].self, from: data)
+        } catch {
+            throw APIClientError.decoding
+        }
+    }
+
+    public func listIntel() async throws -> [IntelEntry] {
+        try await sendJSON(path: "/api/intel")
+    }
+
+    public func scoutIntel(topic: String? = nil) async throws -> IntelEntry {
+        var dict: [String: Any] = [:]
+        if let topic, !topic.isEmpty { dict["topic"] = topic }
+        let payload = try JSONSerialization.data(withJSONObject: dict)
+        return try await sendJSON(path: "/api/intel/scout", method: "POST", body: payload, timeout: 40)
+    }
 }

@@ -154,18 +154,114 @@ class TaskSyncRequest(BaseModel):
     client_updated_at: Optional[str] = None
 
 
+MemoryCategory = Literal["profile", "project", "pitfall", "rule"]
+VALID_MEMORY_CATEGORIES = {"profile", "project", "pitfall", "rule"}
+
+
 class MemoryCreate(BaseModel):
-    text: str
+    category: MemoryCategory = "profile"
+    fact: Optional[str] = None
+    text: Optional[str] = None
     source: str = "主App"
     kind: str = "voice_memory"
+
+    def resolved_fact(self) -> str:
+        return (self.fact if self.fact is not None else (self.text or "")).strip()
+
+
+class MemoryUpdate(BaseModel):
+    fact: Optional[str] = None
+    category: Optional[MemoryCategory] = None
+    status: Optional[Literal["active", "archived"]] = None
 
 
 class Memory(BaseModel):
     id: str
-    text: str
-    source: str
-    kind: str
+    category: str = "profile"
+    fact: str = ""
+    text: str = ""
+    status: str = "active"
+    source: str = "主App"
+    kind: str = "voice_memory"
     created_at: str
+    updated_at: str = ""
+
+
+class MemoryBatchDeleteRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list)
+
+
+class MemorySlimCandidate(BaseModel):
+    id: str
+    category: str
+    fact: str
+    reason: str
+
+
+class MemorySlimResponse(BaseModel):
+    candidates: list[MemorySlimCandidate] = Field(default_factory=list)
+    total_checked: int = 0
+
+
+class SmallTaskCreate(BaseModel):
+    title: str
+
+
+class SmallTaskUpdate(BaseModel):
+    title: Optional[str] = None
+    done: Optional[bool] = None
+
+
+class SmallTask(BaseModel):
+    id: str
+    title: str
+    done: bool = False
+    created_at: str
+    done_at: Optional[str] = None
+
+
+KnowledgeCategory = Literal["money_directions", "cases_and_data", "agent_tips"]
+KnowledgeTier = Literal["L0", "L1", "L2", "general"]
+
+
+class KnowledgeItemCreate(BaseModel):
+    id: Optional[str] = None
+    category: KnowledgeCategory = "money_directions"
+    sub_topic: str = ""
+    tier: KnowledgeTier = "general"
+    title: str
+    summary: str = ""
+    full_text: str
+    images: list[str] = Field(default_factory=list)
+    source_url: str = ""
+    created_at: Optional[str] = None
+
+
+class KnowledgeItem(BaseModel):
+    id: str
+    category: str
+    sub_topic: str = ""
+    tier: str = "general"
+    title: str
+    summary: str = ""
+    full_text: str
+    images: list[str] = Field(default_factory=list)
+    source_url: str = ""
+    created_at: str
+
+
+class IntelItem(BaseModel):
+    id: str
+    topic: str = ""
+    title: str
+    body: str
+    source_url: str = ""
+    created_at: str
+    is_read: bool = False
+
+
+class IntelScoutRequest(BaseModel):
+    topic: Optional[str] = None
 
 
 class ASRResponse(BaseModel):
@@ -240,10 +336,12 @@ class AdvisorChatResponse(BaseModel):
     provider: str
     model: str
     reply: str
-    card_prompt: str = "想先聊哪一块？"
+    card_prompt: str = ""
     quick_options: list[QuickOption] = Field(default_factory=list)
     suggested_first_step: Optional[str] = None
     suggested_mission: Optional[SuggestedMission] = None
+    captured_memories: list[str] = Field(default_factory=list)
+    captured_small_task: Optional[str] = None
     # Backward-compatible v0.4.0 fields
     evaluation: Optional[AdvisorEvaluation] = None
     verdict: Optional[str] = None
@@ -263,11 +361,11 @@ class AdvisorNudgesRequest(BaseModel):
     first_step: str = ""
     recent_context: str = ""
     advisor_name: str = "军师"
-    count: int = Field(default=10, ge=1, le=16)
-    byok: Optional[dict[str, Any]] = None
+    count: int = 10
     custom_provider: Optional[str] = None
     custom_api_key: Optional[str] = None
     custom_model: Optional[str] = None
+    byok: Optional[dict[str, Any]] = None
 
 
 class AdvisorNudgeItem(BaseModel):
@@ -278,15 +376,15 @@ class AdvisorNudgeItem(BaseModel):
 class AdvisorNudgesResponse(BaseModel):
     provider: str
     model: str
-    nudges: list[AdvisorNudgeItem]
+    nudges: list[AdvisorNudgeItem] = Field(default_factory=list)
 
 
 class HealthResponse(BaseModel):
-    status: str
+    status: str = "ok"
     version: str
     storage: str
     asr_provider: str
     asr_ready: bool
-    advisor_provider: str = ""
+    advisor_provider: str = "none"
     advisor_ready: bool = False
     time: str
