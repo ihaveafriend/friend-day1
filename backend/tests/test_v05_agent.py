@@ -11,21 +11,21 @@ def test_health_reports_v050(client):
 
 def test_v05_memories_crud_slim_and_batch_delete(client):
     # Create with v0.5 {category, fact}
-    r1 = client.post("/api/memories", json={"category": "profile", "fact": "20年互联网产品经验"})
+    r1 = client.post("/api/memories", json={"category": "profile", "fact": "虚构用户喜欢周末在花园种花"})
     assert r1.status_code == 200
     m1 = r1.json()
     assert m1["category"] == "profile"
-    assert m1["fact"] == "20年互联网产品经验"
+    assert m1["fact"] == "虚构用户喜欢周末在花园种花"
 
     # Create duplicate for slim test
-    r2 = client.post("/api/memories", json={"category": "profile", "fact": "20年互联网产品经验"})
+    r2 = client.post("/api/memories", json={"category": "profile", "fact": "虚构用户喜欢周末在花园种花"})
     assert r2.status_code == 200
     m2 = r2.json()
 
     # Patch update
-    upd = client.patch(f"/api/memories/{m1['id']}", json={"fact": "20年互联网产品副总裁经验", "category": "profile"})
+    upd = client.patch(f"/api/memories/{m1['id']}", json={"fact": "虚构用户喜欢周末在花园种花并制作花草茶", "category": "profile"})
     assert upd.status_code == 200
-    assert "副总裁" in upd.json()["fact"]
+    assert "花草茶" in upd.json()["fact"]
 
     # Slim should flag m2 (substring/overlap) and NEVER delete on its own
     slim = client.post("/api/memories/slim")
